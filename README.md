@@ -196,6 +196,30 @@ exports['midnight_redeem']:GenerateRedeemCode(
 )
 ```
 
+#### Export security (`server/permissions.lua`)
+
+`source = 0` remains the supported automation API. By default only allowlisted server resources may call the export (`EXPORT_TRUST_MODE = "allowlist"`). `zdiscord` is included by default.
+
+Add any Tebex, shop, or automation resources that create codes:
+
+```lua
+EXPORT_TRUST_MODE = "allowlist"
+EXPORT_ALLOWED_RESOURCES = {
+    "zdiscord",
+    "my_tebex_handler",
+    "my_shop",
+}
+```
+
+Set `EXPORT_TRUST_MODE = "open"` only if you intentionally want any resource to create codes. Unauthorized resources are blocked and logged to the server console.
+
+#### Redeem security
+
+- All redemption is server-authoritative: amounts, items, and eligibility come from the database.
+- Players may choose `cash` or `bank` for money rewards; the server whitelists those accounts only.
+- Failed redeem attempts are rate-limited and lock out repeat brute-force per player identifier.
+- Cash/bank UI is shown only after a debounced `queryRedeemUiState` check confirms the player is eligible to redeem that code.
+
 ### `hasPermission`
 Checks whether a player can perform an action such as `CREATE_CODES` or `MANAGE_PERMISSIONS`.
 

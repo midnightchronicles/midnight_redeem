@@ -55,10 +55,24 @@ RegisterNetEvent('midnight_redeem:ui:close', function()
     closeUI()
 end)
 
-RegisterNetEvent("midnight-redeem:openAdminMenu", function()
+local function openAdminMenuAuthorized()
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:requestAdminUI", false)
+    end)
+    if not ok or not result or not result.success then
+        return
+    end
     openUI('admin', 'dashboard')
-    TriggerServerEvent("midnight-redeem:registerAdminClient")
+    if result.data then
+        SendNUIMessage({ action = 'allDashboardData', data = result.data })
+    end
     if type(RegisterCodeMenus) == "function" then pcall(RegisterCodeMenus) end
+end
+
+RegisterNetEvent("midnight-redeem:requestOpenAdminMenu", openAdminMenuAuthorized)
+
+RegisterNetEvent("midnight-redeem:openAdminMenu", function()
+    openAdminMenuAuthorized()
 end)
 
 RegisterNetEvent("midnight-redeem:sendAllDashboardData", function(data)
@@ -118,12 +132,17 @@ RegisterNUICallback('adminCreate', function(data, cb)
     
     if customCode and customCode ~= "" and #customCode < Config.mincustomchar then
         NotificationUser("Create Code", "Code must be at least " .. Config.mincustomchar .. " characters long.", "error")
-        if cb then cb(false) end
+        if cb then cb({ success = false, error = "Code too short" }) end
         return
     end
     
-    TriggerServerEvent("midnight-redeem:generateCode", itemsJson, uses, expiry, customCode, perUser, timeRestrictions, playerRestriction)
-    if cb then cb(true) end
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:adminCreateCode", false, itemsJson, uses, expiry, customCode, perUser, timeRestrictions, playerRestriction)
+    end)
+    if not ok then
+        result = { success = false, error = "Create request failed" }
+    end
+    if cb then cb(result or { success = false, error = "Create request failed" }) end
 end)
 
 RegisterNUICallback('createShadowChatSession', function(_, cb)
@@ -234,12 +253,13 @@ RegisterNUICallback('getAllCodes', function(_, cb)
     if cb then cb(result) end
 end)
 
-RegisterNUICallback('checkCodeRewards', function(data, cb)
-    local ok, result = pcall(function() 
-        return lib.callback.await("midnight-redeem:checkCodeRewards", false, data.code)
+RegisterNUICallback('queryRedeemUiState', function(data, cb)
+    local code = tostring((data and data.code) or "")
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:queryRedeemUiState", false, code)
     end)
-    if not ok then 
-        result = { success = false, hasMoneyRewards = false }
+    if not ok or not result then
+        result = { ready = false }
     end
     if cb then cb(result) end
 end)
@@ -290,7 +310,8 @@ end)
 
 RegisterNUICallback('updateUserPermission', function(data, cb)
     local ok, result = pcall(function() 
-        return lib.callback.await("midnight-redeem:updateUserPermission", false, data.userId or data.playerId, data.newRole) 
+        local identifier = data.identifier or data.userId or data.playerId
+        return lib.callback.await("midnight-redeem:updateUserPermission", false, identifier, data.newRole) 
     end)
     if not ok then 
         result = { success = false, message = "Callback failed" } 
@@ -322,18 +343,37 @@ RegisterNUICallback('getCodeDetails', function(data, cb)
 end)
 
 RegisterNUICallback('adminUpdate', function(data, cb)
-    TriggerServerEvent("midnight-redeem:updateCode", data or {})
-    NotificationUser("Update Code", "Changes sent.", "success")
-    if cb then cb(true) end
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:adminUpdateCode", false, data or {})
+    end)
+    if not ok then
+        result = { success = false, error = "Update request failed" }
+    end
+    if result and result.success then
+        NotificationUser("Update Code", "Changes saved.", "success")
+    elseif result and result.error then
+        NotificationUser("Update Code", result.error, "error")
+    end
+    if cb then cb(result or { success = false, error = "Update request failed" }) end
 end)
 
 RegisterNUICallback('updateCode', function(data, cb)
-    TriggerServerEvent("midnight-redeem:updateCode", data or {})
-    if cb then cb(true) end
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:adminUpdateCode", false, data or {})
+    end)
+    if not ok then
+        result = { success = false, error = "Update request failed" }
+    end
+    if cb then cb(result or { success = false, error = "Update request failed" }) end
 end)
 
 RegisterNUICallback('purgeCodes', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:purgeCodes", false, data.period, data.includeActive)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:purgeCodes", false, data.period, data.includeActive)
+    end)
+    if not ok then
+        result = { success = false, error = "Purge request failed" }
+    end
     if cb then cb(result) end
 end)
 
@@ -341,12 +381,21 @@ RegisterNUICallback('deleteCode', function(data, cb)
     local code = data and data.code or ""
     if code == "" then
         SendNUIMessage({ action = 'toast', title = "Delete Code", description = "No code specified for deletion.", type = "error", duration = 2500 })
-        if cb then cb(false) end
+        if cb then cb({ success = false, error = "No code specified" }) end
         return
     end
-    TriggerServerEvent("midnight-redeem:deleteCode", code)
-    SendNUIMessage({ action = 'toast', title = "Delete Code", description = "Delete request sent.", type = "success", duration = 2500 })
-    if cb then cb(true) end
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:adminDeleteCode", false, code)
+    end)
+    if not ok then
+        result = { success = false, error = "Delete request failed" }
+    end
+    if result and result.success then
+        SendNUIMessage({ action = 'toast', title = "Delete Code", description = "Code deleted.", type = "success", duration = 2500 })
+    elseif result and result.error then
+        SendNUIMessage({ action = 'toast', title = "Delete Code", description = result.error, type = "error", duration = 2500 })
+    end
+    if cb then cb(result or { success = false, error = "Delete request failed" }) end
 end)
 
 RegisterNUICallback('deleteTranscript', function(data, cb)
@@ -520,8 +569,13 @@ RegisterNUICallback('bulkGenerateCodes', function(data, cb)
     end
     
 
-    TriggerServerEvent("midnight-redeem:bulkGenerateCodes", amount, pattern, uses, perUserLimit, expiryHours, rewards)
-    if cb then cb(true) end
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:adminBulkGenerateCodes", false, amount, pattern, uses, perUserLimit, expiryHours, rewards)
+    end)
+    if not ok then
+        result = { success = false, error = "Bulk generation failed" }
+    end
+    if cb then cb(result or { success = false, error = "Bulk generation failed" }) end
 end)
 
 RegisterNUICallback('getServerConfig', function(_, cb)
@@ -583,24 +637,36 @@ RegisterNUICallback('saveTemplate', function(data, cb)
         return
     end
     
-    local result = lib.callback.await("midnight-redeem:saveTemplate", false, templateName, rewards)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:saveTemplate", false, templateName, rewards)
+    end)
+    if not ok then result = { success = false, error = "Failed to save template" } end
     cb(result)
 end)
 
 RegisterNUICallback('getSavedTemplates', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:getSavedTemplates", false)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:getSavedTemplates", false)
+    end)
+    if not ok then result = { success = false, data = {} } end
     cb(result)
 end)
 
 RegisterNUICallback('deleteSavedTemplate', function(data, cb)
     local templateName = data.templateName or data.name
-    local result = lib.callback.await("midnight-redeem:deleteSavedTemplate", false, templateName)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:deleteSavedTemplate", false, templateName)
+    end)
+    if not ok then result = { success = false, error = "Failed to delete template" } end
     if cb then cb(result) end
 end)
 
 
 RegisterNUICallback('createCode', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:createCode", false, data)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:createCode", false, data)
+    end)
+    if not ok then result = { success = false, error = "Failed to create code" } end
     cb(result)
 end)
 
@@ -610,17 +676,26 @@ RegisterNUICallback('refreshData', function(data, cb)
 end)
 
 RegisterNUICallback('addReward', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:addReward", false, data)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:addReward", false, data)
+    end)
+    if not ok then result = { success = false, error = "Failed to add reward" } end
     if cb then cb(result) end
 end)
 
 RegisterNUICallback('removeReward', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:removeReward", false, data)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:removeReward", false, data)
+    end)
+    if not ok then result = { success = false, error = "Failed to remove reward" } end
     if cb then cb(result) end
 end)
 
 RegisterNUICallback('updateReward', function(data, cb)
-    local result = lib.callback.await("midnight-redeem:updateReward", false, data)
+    local ok, result = pcall(function()
+        return lib.callback.await("midnight-redeem:updateReward", false, data.index, data.reward)
+    end)
+    if not ok then result = { success = false, error = "Failed to update reward" } end
     if cb then cb(result) end
 end)
 

@@ -1,7 +1,7 @@
 ﻿module.exports = {
     name: "generateredeem",
     description: "Generate a redeem code for items, money, and vehicles.",
-    role: "mod",
+    role: "admin",
 
     options: [
         {
@@ -152,7 +152,7 @@
                 color: 0x00ff99,
                 description: description
             }],
-            ephemeral: false,
+            ephemeral: true,
         });
     },
 };

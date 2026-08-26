@@ -93,6 +93,11 @@ local function requireAdmin(source, permission)
     return AdminHasPermission(source, permission or "VIEW_DASHBOARD")
 end
 
+local function requireAdminSilent(source, permission)
+    return AdminHasPermission(source, permission or "VIEW_DASHBOARD")
+end
+
+
 local function isPlayerDead(src)
     local ok, dead = pcall(function()
         return Bridge.Framework.GetIsPlayerDead(src)
@@ -116,39 +121,8 @@ end
 local buildUserPermissionFlags
 local hasPermission
 
-local _openAdminClients = {}
-local _refreshPending = false
-local _dashboardData = {
-    stats = { total = 0, full = 0, expired = 0, active = 0, unlimited = 0, recent = {} },
-    weekly = {
-        generated = { current = 0, previous = 0, change = 0 },
-        thisWeek = { current = 0, previous = 0, change = 0 },
-        lastWeek = { current = 0, previous = 0, change = 0 },
-        active = { current = 0, previous = 0, change = 0 },
-        redeemed = { current = 0, previous = 0, change = 0 },
-        expired = { current = 0, previous = 0, change = 0 }
-    },
-    daily = {
-        monday = { current = 0, previous = 0, change = 0 },
-        tuesday = { current = 0, previous = 0, change = 0 },
-        wednesday = { current = 0, previous = 0, change = 0 },
-        thursday = { current = 0, previous = 0, change = 0 },
-        friday = { current = 0, previous = 0, change = 0 },
-        saturday = { current = 0, previous = 0, change = 0 },
-        sunday = { current = 0, previous = 0, change = 0 }
-    },
-    codes = {},
-    allCodes = {},
-    rewards = {},
-    lastRefresh = 0
-}
 local _permissionCache = {}
-local PERM_CACHE_TTL = 120
-local _redeemRateLimit = {}
-local REDEEM_COOLDOWN_MS = 1500
-local MAX_REWARDS_PER_CODE = 50
-local MAX_REWARD_AMOUNT = 100000000
-local MAX_ITEMS_JSON_BYTES = 65536
+local PERM_CACHE_TTL = 30
 
 local function invalidatePermissionCache(identifier)
     if identifier then
@@ -156,59 +130,6 @@ local function invalidatePermissionCache(identifier)
     else
         _permissionCache = {}
     end
-end
-
-local function checkRedeemRateLimit(source)
-    local now = GetGameTimer()
-    local last = _redeemRateLimit[source] or 0
-    if (now - last) < REDEEM_COOLDOWN_MS then
-        return false
-    end
-    _redeemRateLimit[source] = now
-    return true
-end
-
-local function registerAdminClient(source)
-    if source and source > 0 then
-        _openAdminClients[source] = true
-    end
-end
-
-local function unregisterAdminClient(source)
-    if source and source > 0 then
-        _openAdminClients[source] = nil
-    end
-end
-
-local function pushDashboardToAdmins(allData, primarySource)
-    if primarySource and primarySource > 0 then
-        TriggerClientEvent("midnight-redeem:sendAllDashboardData", primarySource, allData)
-    end
-    for adminSrc, _ in pairs(_openAdminClients) do
-        if adminSrc ~= primarySource and GetPlayerPing(adminSrc) > 0 then
-            TriggerClientEvent("midnight-redeem:sendAllDashboardData", adminSrc, allData)
-        end
-    end
-end
-
-local function buildAllDashboardData()
-    return {
-        stats = _dashboardData.stats or {},
-        weekly = _dashboardData.weekly or {},
-        daily = _dashboardData.daily or {},
-        codes = _dashboardData.codes or {},
-        allCodes = _dashboardData.allCodes or {},
-        rewards = _dashboardData.rewards or {}
-    }
-end
-
-local function broadcastDashboardAfterRefresh(primarySource)
-    CreateThread(function()
-        while _isRefreshing do
-            Wait(50)
-        end
-        pushDashboardToAdmins(buildAllDashboardData(), primarySource)
-    end)
 end
 
 local _permissionsTableReady = false
@@ -239,7 +160,6 @@ end
 AddEventHandler('playerDropped', function()
     local src = source
     unregisterAdminClient(src)
-    _redeemRateLimit[src] = nil
 end)
 
 local function validateRewardsPayload(rawRewards)
@@ -264,42 +184,16 @@ local function validateRewardsPayload(rawRewards)
     return true, nil
 end
 
-local function slimCodeListRow(row, includeDetails)
-    local redeemedBy = safe_json_decode(row.redeemed_by, {})
-    local redemptionCount = 0
-    if type(redeemedBy) == "table" then
-        for _, count in pairs(redeemedBy) do
-            if type(count) == "number" then
-                redemptionCount = redemptionCount + count
-            end
-        end
-    end
-    local entry = {
-        code = row.code,
-        uses = tonumber(row.uses) or 0,
-        expiry = row.expiry,
-        per_user_limit = tonumber(row.per_user_limit) or 1,
-        created_by = row.created_by or "Unknown",
-        created_at = row.created_at,
-        updated_at = row.updated_at,
-        unlimited = row.unlimited == 1 or row.unlimited == true,
-        restricted_to_enabled = row.restricted_to_enabled == 1 or row.restricted_to_enabled == true,
-        restricted_to_type = row.restricted_to_type,
-        restricted_to_value = row.restricted_to_value,
-        redemption_count = redemptionCount
-    }
-    if includeDetails then
-        entry.items = safe_json_decode(row.items, {})
-        entry.redeemed_by = redeemedBy
-    end
-    return entry
-end
-
 local json_decode = json.decode
 local json_encode = json.encode
 local fmt = string.format
 local insert = table.insert
 local concat = table.concat
+
+      function safe_json_decode(str, fallback)
+    local ok, t = pcall(json_decode, str or "[]")
+    return (ok and t) or (fallback or {})
+end
 
       function iso_to_unix(iso)
     if type(iso) ~= "string" or #iso < 19 then return nil end
@@ -333,27 +227,8 @@ end
 end
 
 local _timeCache = {}
-local _cacheExpiry = 0
-local _cacheDuration = 60
-
-local _refreshInterval = Config.DashboardRefreshInterval or 180
-local _refreshTimer = nil
-local _isRefreshing = false
-
-local _queryCache = {}
-local _cacheExpiry = 30
-
-local _performanceCounters = {
-    cacheHits = 0,
-    cacheMisses = 0,
-    queriesExecuted = 0,
-    cacheEvictions = 0
-}
-
-      function safe_json_decode(str, fallback)
-    local ok, t = pcall(json_decode, str or "[]")
-    return (ok and t) or (fallback or {})
-end
+local _timeCacheExpiry = 0
+local _timeCacheDuration = 60
 
 local function trim_string(value)
     if type(value) ~= "string" then
@@ -442,30 +317,6 @@ local function normalize_rewards_input(rawRewards)
     return normalized, totalItems
 end
 
-      function getCachedQuery(key)
-    local cached = _queryCache[key]
-    if cached and (os.time() - cached.timestamp) < _cacheExpiry then
-        return cached.data
-    end
-    return nil
-end
-
-      function setCachedQuery(key, data)
-    _queryCache[key] = {
-        data = data,
-        timestamp = os.time()
-    }
-end
-
-      function cleanCache()
-    local now = os.time()
-    for key, cached in pairs(_queryCache) do
-        if (now - cached.timestamp) > _cacheExpiry then
-            _queryCache[key] = nil
-        end
-    end
-end
-
 local _reusableObjects = {
     emptyArray = {},
     emptyObject = {}
@@ -487,539 +338,6 @@ end
         local memUsage = collectgarbage("count")
         print(string.format("[midnight_redeem] Memory usage (%s): %.2f KB", context, memUsage))
     end
-end
-
-      function sanitizeNumbersForJSON(value)
-    if type(value) == 'table' then
-        local newTable = {}
-        for k, v in pairs(value) do
-            newTable[k] = sanitizeNumbersForJSON(v)
-        end
-        return newTable
-    elseif type(value) == 'number' then
-        if value ~= value then
-            return 0
-        elseif value == math.huge then
-            return 0
-        elseif value == -math.huge then
-            return 0
-        end
-    end
-    return value
-end
-
-function getDashboardStats()
-    local success, result = pcall(function()
-        local statsQuery = MySQL.query.await([[
-            SELECT 
-                COUNT(*) as total,
-                SUM(CASE WHEN uses <= 0 THEN 1 ELSE 0 END) as full,
-                SUM(CASE WHEN expiry IS NOT NULL 
-                         AND expiry != 'Never' 
-                         AND (
-                             (expiry > 1000000000000 AND FLOOR(expiry / 1000) <= UNIX_TIMESTAMP(NOW())) OR 
-                             (expiry <= 1000000000000 AND expiry <= UNIX_TIMESTAMP(NOW())) OR
-                             (expiry REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$' AND expiry <= NOW())
-                         ) THEN 1 ELSE 0 END) as expired,
-                SUM(CASE WHEN unlimited = 1 THEN 1 ELSE 0 END) as unlimited
-            FROM midnight_codes
-        ]])
-        
-        if not statsQuery or #statsQuery == 0 then
-            return { total = 0, full = 0, expired = 0, active = 0, unlimited = 0, recent = {} }
-        end
-        
-        local stats = statsQuery[1]
-        local total = stats.total or 0
-        local full = stats.full or 0
-        local expired = stats.expired or 0
-        local unlimited = stats.unlimited or 0
-        local active = total - (full + expired)
-        
-        local recentCodes = MySQL.query.await([[
-            SELECT code, uses, expiry, created_by, created_at, 
-                   COALESCE(updated_at, created_at) as updated_at,
-                   CASE 
-                       WHEN updated_at IS NOT NULL AND updated_at > created_at THEN updated_at
-                       ELSE created_at 
-                   END as sort_time
-            FROM midnight_codes 
-            ORDER BY sort_time DESC 
-            LIMIT 20
-        ]]) or {}
-        
-        local recent = {}
-        for _, code in ipairs(recentCodes) do
-            local status = "Active"
-            if code.uses <= 0 then
-                status = "Fully Redeemed"
-            elseif code.expiry and code.expiry ~= "Never" then
-                local expiryTime = nil
-                if type(code.expiry) == "number" then
-                    expiryTime = code.expiry > 1000000000000 and math.floor(code.expiry / 1000) or code.expiry
-                elseif type(code.expiry) == "string" and code.expiry:match("^%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d$") then
-                    expiryTime = os.time(os.date("*t", code.expiry))
-                end
-                
-                if expiryTime and expiryTime <= os.time() then
-                    status = "Expired"
-                end
-            end
-            
-            local createdTime = "N/A"
-            if code.created_at then
-                if type(code.created_at) == "string" then
-                    createdTime = code.created_at
-                elseif type(code.created_at) == "number" then
-                    local timestamp = code.created_at > 1000000000000 and math.floor(code.created_at / 1000) or code.created_at
-                    local success, formatted = pcall(os.date, "%m/%d/%Y, %H:%M", timestamp)
-                    createdTime = success and formatted or "N/A"
-                end
-            end
-            
-            local updatedTime = "N/A"
-            if code.updated_at and code.updated_at ~= code.created_at then
-                if type(code.updated_at) == "string" then
-                    updatedTime = code.updated_at
-                elseif type(code.updated_at) == "number" then
-                    local timestamp = code.updated_at > 1000000000000 and math.floor(code.updated_at / 1000) or code.updated_at
-                    local success, formatted = pcall(os.date, "%m/%d/%Y, %H:%M", timestamp)
-                    updatedTime = success and formatted or "N/A"
-                end
-            end
-            
-            table.insert(recent, {
-                code = code.code or "?",
-                uses = code.uses or 0,
-                status = status,
-                creator = code.created_by or "Unknown",
-                created = createdTime,
-                edited = updatedTime,
-                expiry = code.expiry or "Never"
-            })
-        end
-        
-        return {
-            total = total,
-            full = full,
-            expired = expired,
-            active = active,
-            unlimited = unlimited,
-            recent = recent
-        }
-    end)
-    
-    if not success then
-        return { total = 0, full = 0, expired = 0, active = 0, unlimited = 0, recent = {} }
-    end
-    
-    return result
-end
-
-function getWeeklyStats()
-    local success, result = pcall(function()
-        local now = os.time()
-        local sevenDaysAgo = now - (7 * 24 * 60 * 60)
-        local fourteenDaysAgo = now - (14 * 24 * 60 * 60)
-        local twentyOneDaysAgo = now - (21 * 24 * 60 * 60)
-        local nowMs = now * 1000
-
-        local function calculateChange(current, previous)
-            if previous == 0 then
-                return current > 0 and 100 or 0
-            end
-            return math.floor(((current - previous) / previous) * 100)
-        end
-
-        local function isExpiryActive(expiry)
-            if expiry == nil or expiry == '' or expiry == 'Never' then
-                return true
-            end
-            if type(expiry) == 'number' then
-                local expirySec = expiry > 1000000000000 and math.floor(expiry / 1000) or expiry
-                return expirySec > now
-            end
-            if type(expiry) == 'string' then
-                local y, m, d, h, mi, s = expiry:match('(%d+)-(%d+)-(%d+)%s+(%d+):(%d+):(%d+)')
-                if y then
-                    return os.time({
-                        year = tonumber(y), month = tonumber(m), day = tonumber(d),
-                        hour = tonumber(h), min = tonumber(mi), sec = tonumber(s)
-                    }) > now
-                end
-                local expiryNum = tonumber(expiry)
-                if expiryNum then
-                    local expirySec = expiryNum > 1000000000000 and math.floor(expiryNum / 1000) or expiryNum
-                    return expirySec > now
-                end
-            end
-            return true
-        end
-
-        local function createdAtToUnix(createdAt)
-            if type(createdAt) == 'number' then
-                return createdAt > 1000000000000 and math.floor(createdAt / 1000) or createdAt
-            end
-            if type(createdAt) == 'string' then
-                local y, m, d, h, mi, s = createdAt:match('(%d+)-(%d+)-(%d+)%s+(%d+):(%d+):(%d+)')
-                if y then
-                    return os.time({
-                        year = tonumber(y), month = tonumber(m), day = tonumber(d),
-                        hour = tonumber(h), min = tonumber(mi), sec = tonumber(s)
-                    })
-                end
-            end
-            return nil
-        end
-
-        local thisWeekGenerated = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?)
-        ]], { sevenDaysAgo }) or 0
-
-        local lastWeekGenerated = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-        ]], { fourteenDaysAgo, sevenDaysAgo }) or 0
-
-        local lastTwoWeeksGenerated = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?)
-        ]], { fourteenDaysAgo }) or 0
-
-        local previousTwoWeeksGenerated = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-        ]], { twentyOneDaysAgo, fourteenDaysAgo }) or 0
-
-        local allCodesForActive = MySQL.query.await([[
-            SELECT code, expiry, unlimited, uses, created_at FROM midnight_codes
-            WHERE (unlimited = 1 OR uses > 0)
-        ]]) or {}
-
-        local currentWeekActive = 0
-        local previousWeekActive = 0
-        for _, code in ipairs(allCodesForActive) do
-            if isExpiryActive(code.expiry) then
-                currentWeekActive = currentWeekActive + 1
-            end
-            local createdUnix = createdAtToUnix(code.created_at)
-            if createdUnix and createdUnix >= fourteenDaysAgo and createdUnix < sevenDaysAgo and isExpiryActive(code.expiry) then
-                previousWeekActive = previousWeekActive + 1
-            end
-        end
-
-        local currentWeekRedeemed = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?)
-            AND unlimited = 0 AND uses <= 0
-        ]], { sevenDaysAgo }) or 0
-
-        local allCodes = MySQL.query.await([[
-            SELECT code, expiry, created_at FROM midnight_codes
-            WHERE expiry IS NOT NULL AND expiry != 'Never'
-        ]]) or {}
-
-        local currentWeekExpired = 0
-        for _, code in ipairs(allCodes) do
-            if not isExpiryActive(code.expiry) then
-                local createdUnix = createdAtToUnix(code.created_at)
-                if createdUnix and createdUnix >= sevenDaysAgo then
-                    currentWeekExpired = currentWeekExpired + 1
-                end
-            end
-        end
-
-        local previousWeekRedeemed = MySQL.scalar.await([[
-            SELECT COUNT(*) FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-            AND unlimited = 0 AND uses <= 0
-        ]], { fourteenDaysAgo, sevenDaysAgo }) or 0
-
-        local previousWeekExpired = 0
-        for _, code in ipairs(allCodes) do
-            if not isExpiryActive(code.expiry) then
-                local createdUnix = createdAtToUnix(code.created_at)
-                if createdUnix and createdUnix >= fourteenDaysAgo and createdUnix < sevenDaysAgo then
-                    previousWeekExpired = previousWeekExpired + 1
-                end
-            end
-        end
-
-        return {
-            generated = {
-                current = lastTwoWeeksGenerated,
-                previous = previousTwoWeeksGenerated,
-                change = calculateChange(lastTwoWeeksGenerated, previousTwoWeeksGenerated)
-            },
-            thisWeek = {
-                current = thisWeekGenerated,
-                previous = lastWeekGenerated,
-                change = calculateChange(thisWeekGenerated, lastWeekGenerated)
-            },
-            lastWeek = {
-                current = lastWeekGenerated,
-                previous = previousTwoWeeksGenerated,
-                change = calculateChange(lastWeekGenerated, previousTwoWeeksGenerated)
-            },
-            active = {
-                current = currentWeekActive,
-                previous = previousWeekActive,
-                change = calculateChange(currentWeekActive, previousWeekActive)
-            },
-            redeemed = {
-                current = currentWeekRedeemed,
-                previous = previousWeekRedeemed,
-                change = calculateChange(currentWeekRedeemed, previousWeekRedeemed)
-            },
-            expired = {
-                current = currentWeekExpired,
-                previous = previousWeekExpired,
-                change = calculateChange(currentWeekExpired, previousWeekExpired)
-            }
-        }
-    end)
-
-    local emptyWeekly = {
-        generated = { current = 0, previous = 0, change = 0 },
-        thisWeek = { current = 0, previous = 0, change = 0 },
-        lastWeek = { current = 0, previous = 0, change = 0 },
-        active = { current = 0, previous = 0, change = 0 },
-        redeemed = { current = 0, previous = 0, change = 0 },
-        expired = { current = 0, previous = 0, change = 0 }
-    }
-
-    if not success then
-        if Config.Debug then
-            print('[midnight_redeem] getWeeklyStats failed:', result)
-        end
-        return emptyWeekly
-    end
-
-    return result or emptyWeekly
-end
-
-function getDailyStats()
-    local success, result = pcall(function()
-        local now = os.time()
-        local currentWeekStart = getWeekStart(now)
-        local previousWeekStart = currentWeekStart - (7 * 24 * 60 * 60)
-        local currentWeekEnd = currentWeekStart + (7 * 24 * 60 * 60)
-
-        local mysqlDowToDay = {
-            [1] = "sunday",
-            [2] = "monday",
-            [3] = "tuesday",
-            [4] = "wednesday",
-            [5] = "thursday",
-            [6] = "friday",
-            [7] = "saturday"
-        }
-
-        local dailyStats = {}
-        for _, day in ipairs({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}) do
-            dailyStats[day] = { current = 0, previous = 0, change = 0 }
-        end
-
-        local currentRows = MySQL.query.await([[
-            SELECT DAYOFWEEK(created_at) as dow, COUNT(*) as cnt
-            FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-            GROUP BY DAYOFWEEK(created_at)
-        ]], { currentWeekStart, currentWeekEnd }) or {}
-
-        local previousRows = MySQL.query.await([[
-            SELECT DAYOFWEEK(created_at) as dow, COUNT(*) as cnt
-            FROM midnight_codes
-            WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-            GROUP BY DAYOFWEEK(created_at)
-        ]], { previousWeekStart, currentWeekStart }) or {}
-
-        for _, row in ipairs(currentRows) do
-            local day = mysqlDowToDay[tonumber(row.dow)]
-            if day then
-                dailyStats[day].current = tonumber(row.cnt) or 0
-            end
-        end
-
-        for _, row in ipairs(previousRows) do
-            local day = mysqlDowToDay[tonumber(row.dow)]
-            if day then
-                dailyStats[day].previous = tonumber(row.cnt) or 0
-            end
-        end
-
-        for _, day in ipairs({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}) do
-            local entry = dailyStats[day]
-            if entry.previous > 0 then
-                entry.change = math.floor(((entry.current - entry.previous) / entry.previous) * 100)
-            elseif entry.current > 0 then
-                entry.change = 100
-            end
-        end
-
-        return dailyStats
-    end)
-    
-    if not success then
-        return {
-            monday = { current = 0, previous = 0, change = 0 },
-            tuesday = { current = 0, previous = 0, change = 0 },
-            wednesday = { current = 0, previous = 0, change = 0 },
-            thursday = { current = 0, previous = 0, change = 0 },
-            friday = { current = 0, previous = 0, change = 0 },
-            saturday = { current = 0, previous = 0, change = 0 },
-            sunday = { current = 0, previous = 0, change = 0 }
-        }
-    end
-    
-    return result
-end
-
-function getAllCodesWithDetails()
-    local success, result = pcall(function()
-        local results = MySQL.query.await([[
-            SELECT code, uses, expiry, items, per_user_limit, created_by, created_at, updated_at, redeemed_by, unlimited, restricted_to_enabled, restricted_to_type, restricted_to_value
-            FROM midnight_codes 
-            ORDER BY created_at DESC
-        ]]) or {}
-        
-        
-        local codes = {}
-        for _, row in ipairs(results) do
-            table.insert(codes, slimCodeListRow(row, false))
-        end
-        
-        return codes
-    end)
-    
-    if not success then
-        return {}
-    end
-    
-    return result
-end
-
-function getAllCodesForSearch()
-    local success, result = pcall(function()
-        local results = MySQL.query.await([[
-            SELECT code, uses, expiry, items, per_user_limit, created_by, created_at, updated_at, redeemed_by, unlimited, restricted_to_enabled, restricted_to_type, restricted_to_value
-            FROM midnight_codes 
-            ORDER BY created_at DESC
-        ]]) or {}
-        
-        local codes = {}
-        for _, row in ipairs(results) do
-            table.insert(codes, slimCodeListRow(row, false))
-        end
-        
-        return codes
-    end)
-    
-    if not success then
-        return {}
-    end
-    
-    return result
-end
-
-function getRewardsStats()
-    local success, result = pcall(function()
-        local topRewards = MySQL.query.await([[
-            SELECT 
-                reward_type,
-                reward_name,
-                reward_amount,
-                redemption_count,
-                last_redeemed
-            FROM midnight_redeem_stats
-            ORDER BY redemption_count DESC
-            LIMIT 10
-        ]]) or {}
-        
-        local stats = {
-            topItems = {},
-            topMoney = {},
-            topVehicles = {},
-            topOverall = {}
-        }
-        
-        for _, row in ipairs(topRewards) do
-            local rewardData = {
-                name = row.reward_name,
-                amount = row.reward_amount,
-                count = row.redemption_count,
-                lastRedeemed = row.last_redeemed
-            }
-            
-            if row.reward_type == "item" and #stats.topItems < 3 then
-                table.insert(stats.topItems, rewardData)
-            elseif row.reward_type == "money" and #stats.topMoney < 3 then
-                table.insert(stats.topMoney, rewardData)
-            elseif row.reward_type == "vehicle" and #stats.topVehicles < 3 then
-                table.insert(stats.topVehicles, rewardData)
-            end
-            
-            if #stats.topOverall < 3 then
-                table.insert(stats.topOverall, rewardData)
-            end
-        end
-        
-        return stats
-    end)
-    
-    if not success then
-        return {
-            topItems = {},
-            topMoney = {},
-            topVehicles = {},
-            topOverall = {}
-        }
-    end
-    
-    return result
-end
-
-function refreshDashboardData(source)
-    if _refreshPending then
-        return
-    end
-    _refreshPending = true
-    _isRefreshing = true
-    _dashboardData.lastRefresh = os.time()
-    
-    CreateThread(function()
-        local success, result = pcall(function()
-            _dashboardData.stats = getDashboardStats()
-            
-            _dashboardData.weekly = sanitizeNumbersForJSON(getWeeklyStats())
-            _dashboardData.daily = sanitizeNumbersForJSON(getDailyStats())
-            _dashboardData.codes = getAllCodesWithDetails()
-            _dashboardData.allCodes = getAllCodesForSearch()
-            _dashboardData.rewards = getRewardsStats()
-        end)
-        
-        if not success then
-            _dashboardData.stats = { total = 0, full = 0, expired = 0, active = 0, unlimited = 0, recent = {} }
-            _dashboardData.weekly = {
-                generated = { current = 0, previous = 0, change = 0 },
-                thisWeek = { current = 0, previous = 0, change = 0 },
-                lastWeek = { current = 0, previous = 0, change = 0 },
-                active = { current = 0, previous = 0, change = 0 },
-                redeemed = { current = 0, previous = 0, change = 0 },
-                expired = { current = 0, previous = 0, change = 0 }
-            }
-            _dashboardData.daily = { monday = { current = 0, previous = 0, change = 0 }, tuesday = { current = 0, previous = 0, change = 0 }, wednesday = { current = 0, previous = 0, change = 0 }, thursday = { current = 0, previous = 0, change = 0 }, friday = { current = 0, previous = 0, change = 0 }, saturday = { current = 0, previous = 0, change = 0 }, sunday = { current = 0, previous = 0, change = 0 } }
-            _dashboardData.codes = {}
-            _dashboardData.allCodes = {}
-            _dashboardData.rewards = { topItems = {}, topMoney = {}, topVehicles = {}, topOverall = {} }
-        end
-        
-        _isRefreshing = false
-        _refreshPending = false
-        
-        cleanCache()
-    end)
 end
 
       function sanitizeForJSON(data)
@@ -1047,7 +365,7 @@ end
     local currentTime = os.time()
     
 
-    if _timeCache.times and currentTime < _cacheExpiry then
+    if _timeCache.times and currentTime < _timeCacheExpiry then
         return _timeCache.times
     end
     
@@ -1065,7 +383,7 @@ end
     
 
     _timeCache.times = out
-    _cacheExpiry = currentTime + _cacheDuration
+    _timeCacheExpiry = currentTime + _timeCacheDuration
     
     return out
 end
@@ -1294,12 +612,14 @@ end
 function HandleRedeemCode(source, itemsJson, uses, expiryFlexible, customCode, perUserLimit, createdByOverride, timeRestrictions, playerRestriction)
     local hasPlayer = (type(source) == "number" and source > 0)
 
-    if hasPlayer and not AdminHasPermission(source, "CREATE_CODES") then
-        local message = GetRequirePermission()
-            and "You don't have permission to create codes. Contact an owner/manager for access."
-            or (locales("NOTIFY_PERMISSION_DENIED") or "Permission denied.")
-        Bridge.Notify.SendNotify(source, message, "error", 6000)
-        return
+    if not CanInvokeExport(source) then
+        if hasPlayer then
+            local message = GetRequirePermission()
+                and "You don't have permission to create codes. Contact an owner/manager for access."
+                or (locales("NOTIFY_PERMISSION_DENIED") or "Permission denied.")
+            Bridge.Notify.SendNotify(source, message, "error", 6000)
+        end
+        return false
     end
     
     local playerName = createdByOverride
@@ -1336,12 +656,15 @@ function HandleRedeemCode(source, itemsJson, uses, expiryFlexible, customCode, p
     end
 
     uses = tonumber(uses)
-    if not uses or uses <= 0 then
+    local codeUnlimited = 0
+    if uses == 0 then
+        codeUnlimited = 1
+        uses = 2147483647
+    elseif not uses or uses < 0 then
         if hasPlayer then
             return Bridge.Notify.SendNotify(source, locales("NOTIFY_INVALID_USES"), "error", 6000)
-        else
-            return
         end
+        return false
     end
 
     local expiryDate = parse_expiry_flexible(expiryFlexible)
@@ -1412,8 +735,8 @@ function HandleRedeemCode(source, itemsJson, uses, expiryFlexible, customCode, p
     
     
     local insertId = MySQL.insert.await(
-        'INSERT INTO midnight_codes (code, total_item_count, items, uses, created_by, expiry, redeemed_by, expired_notified, per_user_limit, restricted_to_enabled, restricted_to_type, restricted_to_value, time_locked, time_restrictions, time_restrictions_active, cycle_based_limit, user_cycle_redemptions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())',
-        { customCode, totalItemCount, itemsJson, uses, playerName, expiryDate, redeemedByJson, perUserLimit, restriction.enabled and 1 or 0, restriction.type, restriction.value, timeLocked, timeRestrictionsJson, timeRestrictionsActive, cycleBasedLimit, userCycleRedemptionsJson }
+        'INSERT INTO midnight_codes (code, total_item_count, items, uses, unlimited, created_by, expiry, redeemed_by, expired_notified, per_user_limit, restricted_to_enabled, restricted_to_type, restricted_to_value, time_locked, time_restrictions, time_restrictions_active, cycle_based_limit, user_cycle_redemptions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())',
+        { customCode, totalItemCount, itemsJson, uses, codeUnlimited, playerName, expiryDate, redeemedByJson, perUserLimit, restriction.enabled and 1 or 0, restriction.type, restriction.value, timeLocked, timeRestrictionsJson, timeRestrictionsActive, cycleBasedLimit, userCycleRedemptionsJson }
     )
 
     if insertId then
@@ -1496,6 +819,10 @@ end
     if perUserLimit == nil or perUserLimit < 0 then perUserLimit = 1 end
 
     local rewards = (type(itemsTable[1]) == "table") and itemsTable or { itemsTable }
+    local rewardsOk, _rewardsErr = validateRewardsPayload(rewards)
+    if not rewardsOk then
+        return false
+    end
 
     local totalItemCount = 0
     for _, reward in ipairs(rewards) do
@@ -1615,688 +942,8 @@ function addVehicleToGarage(model, playerName, ownerIdentifier)
     return plate
 end
 
-      function handleCodeRedemption(src, code, option)
-    local uniqueId  = Bridge.Framework.GetPlayerIdentifier(src)
-    local playerName= GetPlayerName(src)
-    local row = (MySQL.query.await(
-        'SELECT items, per_user_limit, redeemed_by, restricted_to_enabled, restricted_to_type, restricted_to_value, time_locked, time_restrictions, time_restrictions_active, cycle_based_limit, user_cycle_redemptions FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    ) or {})[1]
-
-    if not row then
-        return Bridge.Notify.SendNotify(src, locales("NOTIFY_INVALID_OR_EXPIRED"), "error", 6000)
-    end
-
-    local restrictionPass, restrictionError = enforcePlayerRestrictionForRow(src, row)
-    if not restrictionPass then
-        return Bridge.Notify.SendNotify(src, restrictionError, "error", 6000)
-    end
-    
-
-    if (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        
-        local isValid, errorMessage = TimeValidation.isCodeTimeValid(timeRestrictions)
-        
-        if not isValid then
-            local message = errorMessage
-            if timeRestrictions.message and timeRestrictions.message ~= "" then
-                message = timeRestrictions.message
-            end
-            return Bridge.Notify.SendNotify(src, message, "error", 6000)
-        end
-    end
-
-    if (row.cycle_based_limit == 1 or row.cycle_based_limit == true) and (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local currentCycle = TimeValidation.getCurrentCycle(timeRestrictions)
-        
-        if currentCycle then
-            local userCycleRedemptions = TimeValidation.getUserCycleRedemptions(row.user_cycle_redemptions, currentCycle)
-            local userRedemptionsInCycle = userCycleRedemptions[uniqueId] or 0
-            
-            if userRedemptionsInCycle >= row.per_user_limit then
-                local cycleType = timeRestrictions.type or "time"
-                local cycleText = ""
-                
-                if timeRestrictions.type == "daily_hours" then
-                    cycleText = "today"
-                elseif timeRestrictions.type == "weekly_days" then
-                    cycleText = "this week"
-                elseif timeRestrictions.type == "specific_dates" then
-                    cycleText = "on this date"
-                elseif timeRestrictions.type == "recurring" then
-                    cycleText = "this cycle"
-                end
-                
-                return Bridge.Notify.SendNotify(src, "You have already redeemed this code " .. row.per_user_limit .. " times " .. cycleText .. ". Try again next cycle!", "error", 6000)
-            end
-        end
-    end
-
-    local items = safe_json_decode(row.items, {})
-    local jsonPath = '$."' .. uniqueId .. '"'
-    local cycleUpdateSql = ""
-    local cycleUpdateParams = {}
-    
-    if (row.cycle_based_limit == 1 or row.cycle_based_limit == true) and (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local currentCycle = TimeValidation.getCurrentCycle(timeRestrictions)
-        
-        if currentCycle then
-            local updatedCycleRedemptions = TimeValidation.updateUserCycleRedemptions(row.user_cycle_redemptions, currentCycle, uniqueId)
-            cycleUpdateSql = ", user_cycle_redemptions = ?"
-            table.insert(cycleUpdateParams, updatedCycleRedemptions)
-        end
-    end
-
-    local checkRow = MySQL.query.await(
-        'SELECT uses, per_user_limit, redeemed_by FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    )
-    
-    if not checkRow or #checkRow == 0 then
-        return Bridge.Notify.SendNotify(src, (locales("NOTIFY_INVALID_OR_EXPIRED") or "Invalid or expired code."), "error", 6000)
-    end
-    
-    local row = checkRow[1]
-    
-    if row.uses <= 0 then
-        return Bridge.Notify.SendNotify(src, (locales("NOTIFY_CODE_FULLY_REDEEMED") or "This code has been fully redeemed."), "error", 6000)
-    end
-    
-    local limit = tonumber(row.per_user_limit or 1) or 1
-    if limit > 0 then
-        local curCount = 0
-        if row.redeemed_by then
-            local okJ, parsed = pcall(json.decode, row.redeemed_by)
-            if okJ and type(parsed) == "table" then
-                local v = parsed[uniqueId]
-                if type(v) == "number" then curCount = v end
-            end
-        end
-        
-        if curCount >= limit then
-            return Bridge.Notify.SendNotify(src, (locales("NOTIFY_PER_USER_LIMIT_REACHED") or "You have reached the per-user redemption limit for this code."), "error", 6000)
-        end
-    end
-
-    local reserved = MySQL.update.await(
-        'UPDATE midnight_codes SET uses = uses - 1 WHERE code = ? AND uses > 0 AND (expiry IS NULL OR expiry > NOW())',
-        { code }
-    )
-    if not reserved or reserved <= 0 then
-        return Bridge.Notify.SendNotify(src, (locales("NOTIFY_CODE_FULLY_REDEEMED") or "This code has been fully redeemed."), "error", 6000)
-    end
-
-    local receivedSummary = {}
-    local allRewardsSuccessful = true
-    
-    for _, reward in ipairs(items) do
-        if reward.item then
-            local success = false
-            if Bridge.Inventory and Bridge.Inventory.AddItem then
-                local bridgeResult = Bridge.Inventory.AddItem(src, reward.item, reward.amount)
-                if not bridgeResult then
-                    if Bridge.Framework and Bridge.Framework.AddItem then
-                        success = Bridge.Framework.AddItem(src, reward.item, reward.amount)
-                    else
-                        success = false
-                    end
-                else
-                    success = true
-                end
-            elseif Bridge.Framework and Bridge.Framework.AddItem then
-                success = Bridge.Framework.AddItem(src, reward.item, reward.amount)
-            end
-            
-            if not success then
-                allRewardsSuccessful = false
-            else
-                insert(receivedSummary, fmt("📦 %dx %s", reward.amount or 1, reward.item))
-            end
-            
-        elseif reward.money then
-            local account = option or reward.option or "cash"
-            local success = Bridge.Framework.AddAccountBalance(src, account, reward.amount)
-            
-            if not success then
-                allRewardsSuccessful = false
-            else
-                insert(receivedSummary, fmt("💰 $%s (%s)", reward.amount or 0, account))
-            end
-            
-        elseif reward.vehicle then
-            local model = nil
-            if type(reward.vehicle) == "string" then
-                model = reward.vehicle
-            else
-                model = reward.model
-            end
-            local plate = addVehicleToGarage(model, playerName, uniqueId)
-            
-            if not plate then
-                allRewardsSuccessful = false
-            else
-                insert(receivedSummary, fmt("🚗 Vehicle: %s%s", model or "Unknown", plate and (" (Plate: " .. plate .. ")") or ""))
-            end
-        end
-    end
-    
-    if not allRewardsSuccessful then
-        MySQL.update.await('UPDATE midnight_codes SET uses = uses + 1 WHERE code = ?', { code })
-        return Bridge.Notify.SendNotify(src, "Failed to give rewards. Please try again.", "error", 6000)
-    end
-    
-    local currentRedeemed = row.redeemed_by or '{}'
-    local ok, parsed = pcall(json.decode, currentRedeemed)
-    if not ok or type(parsed) ~= "table" then
-        parsed = {}
-    end
-    
-    parsed[uniqueId] = (parsed[uniqueId] or 0) + 1
-    local newRedeemed = json.encode(parsed)
-    
-    MySQL.update.await('UPDATE midnight_codes SET redeemed_by = ? WHERE code = ?', { newRedeemed, code })
-    
-    if #cycleUpdateParams > 0 then
-        MySQL.update.await('UPDATE midnight_codes SET user_cycle_redemptions = ? WHERE code = ?', { cycleUpdateParams[1], code })
-    end
-
-    refreshDashboardData(nil)
-
-    local notifyMsg = table.concat(receivedSummary, "\n")
-    TriggerClientEvent("midnight-redeem:notifyUser", src, "Code Redeemed Successfully!", notifyMsg, "success")
-
-    local infoRow = (MySQL.query.await(
-        'SELECT per_user_limit, redeemed_by, uses, expiry FROM midnight_codes WHERE code = ? LIMIT 1',
-        { code }
-    ) or {})[1]
-
-    local perUserLeftText, usesLeftText, expiryText = "N/A", "N/A", "Never"
-    if infoRow then
-        local limitVal = tonumber(infoRow.per_user_limit or 0) or 0
-        local used = 0
-        if infoRow.redeemed_by then
-            local okJ, parsed = pcall(json.decode, infoRow.redeemed_by)
-            if okJ and type(parsed) == "table" then
-                local v = parsed[uniqueId]
-                if type(v) == "number" then used = v end
-            end
-        end
-        if limitVal == 0 then
-            perUserLeftText = "Unlimited"
-        else
-            local left = math.max(limitVal - used, 0)
-            perUserLeftText = string.format("%d left (used %d/%d)", left, used, limitVal)
-        end
-
-        local usesLeft = tonumber(infoRow.uses)
-        if usesLeft ~= nil then
-            usesLeftText = tostring(usesLeft)
-        end
-
-        local ts
-        local e = infoRow.expiry
-        if e ~= nil then
-            local et = type(e)
-            if et == "string" then
-                ts = iso_to_unix(e)
-                if not ts then
-                    local y, mo, d, h, mi = e:match("^(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d)$")
-                    if y then
-                        ts = os.time({
-                            year = tonumber(y), month = tonumber(mo), day = tonumber(d),
-                            hour = tonumber(h), min = tonumber(mi), sec = 0
-                        })
-                    end
-                end
-            elseif et == "number" then
-                ts = (e > 1e12) and math.floor(e / 1000) or e
-            elseif et == "table" then
-                if e.year and e.month and e.day then
-                    ts = os.time({
-                        year = tonumber(e.year), month = tonumber(e.month), day = tonumber(e.day),
-                        hour = tonumber(e.hour or 0), min = tonumber(e.min or 0), sec = tonumber(e.sec or 0)
-                    })
-                end
-            end
-        end
-
-        if ts and ts > 0 then
-            expiryText = "<t:" .. tostring(ts) .. ":f> (<t:" .. tostring(ts) .. ":R>)"
-        else
-            expiryText = "Never"
-        end
-    end
-
-    local PlayerName = playerName or "N/A"
-    local Code = code or "N/A"
-    local Summary = (#receivedSummary > 0 and table.concat(receivedSummary, "\n")) or "N/A"
-    local UniqueId = uniqueId or "N/A"
-
-    local message = ("**Redeemed By:** `%s`\n**Code:** `%s`\n**Uses Left:** `%s`\n**User limit Remaining:** %s\n**Expiry:** %s\n**Rewards:**\n%s\n**Identifiers:**\n- UniqueID: `%s`")
-        :format(PlayerName, Code, usesLeftText, perUserLeftText, expiryText, Summary, UniqueId)
-    SendToDiscord("Code Redeemed", message, 15844367)
-    CreateThread(function()
-        pcall(function()
-            for _, reward in ipairs(items) do
-                local rewardType, rewardName, rewardAmount = nil, nil, nil
-                
-                if reward.item then
-                    rewardType = "item"
-                    rewardName = reward.item
-                    rewardAmount = reward.amount or 1
-                elseif reward.money then
-                    rewardType = "money"
-                    rewardName = option or reward.option or "cash"
-                    rewardAmount = reward.amount or 0
-                elseif reward.vehicle then
-                    rewardType = "vehicle"
-                    local model = nil
-                    if type(reward.vehicle) == "string" then
-                        model = reward.vehicle
-                    else
-                        model = reward.model
-                    end
-                    rewardName = model
-                    rewardAmount = 1
-                end
-                
-                if rewardType and rewardName then
-                    MySQL.query.await([[
-                        INSERT INTO midnight_redeem_stats (reward_type, reward_name, reward_amount, redemption_count, last_redeemed)
-                        VALUES (?, ?, ?, 1, NOW())
-                        ON DUPLICATE KEY UPDATE
-                            redemption_count = redemption_count + 1,
-                            last_redeemed = NOW(),
-                            updated_at = NOW()
-                    ]], { rewardType, rewardName, rewardAmount })
-                end
-            end
-        end)
-    end)
-end
-
-RegisterServerEvent("midnight-redeem:redeemCode", function(code, option)
-    if not checkRedeemRateLimit(source) then
-        return Bridge.Notify.SendNotify(source, "Please wait before redeeming again.", "error", 6000)
-    end
-    handleCodeRedemption(source, code, option)
-end)
-
-lib.callback.register("midnight-redeem:redeemCodeWithResult", function(src, code, option)
-    if not checkRedeemRateLimit(src) then
-        return { success = false, error = "Please wait before redeeming again." }
-    end
-    local uniqueId  = Bridge.Framework.GetPlayerIdentifier(src)
-    local playerName= GetPlayerName(src)
-    local row = (MySQL.query.await(
-        'SELECT items, per_user_limit, redeemed_by, restricted_to_enabled, restricted_to_type, restricted_to_value, time_locked, time_restrictions, time_restrictions_active, cycle_based_limit, user_cycle_redemptions FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    ) or {})[1]
-
-    if not row then
-        return { success = false, error = locales("NOTIFY_INVALID_OR_EXPIRED") or "Invalid or expired code." }
-    end
-
-    local restrictionPass, restrictionError = enforcePlayerRestrictionForRow(src, row)
-    if not restrictionPass then
-        return { success = false, error = restrictionError }
-    end
-    
-
-    if (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        
-        local isValid, errorMessage = TimeValidation.isCodeTimeValid(timeRestrictions)
-        
-        if not isValid then
-            local message = errorMessage
-            if timeRestrictions.message and timeRestrictions.message ~= "" then
-                message = timeRestrictions.message
-            end
-            return { success = false, error = message }
-        end
-    end
-
-    if (row.cycle_based_limit == 1 or row.cycle_based_limit == true) and (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local currentCycle = TimeValidation.getCurrentCycle(timeRestrictions)
-        
-        if currentCycle then
-            local userCycleRedemptions = TimeValidation.getUserCycleRedemptions(row.user_cycle_redemptions, currentCycle)
-            local userRedemptionsInCycle = userCycleRedemptions[uniqueId] or 0
-            
-            if userRedemptionsInCycle >= row.per_user_limit then
-                local cycleType = timeRestrictions.type or "time"
-                local cycleText = ""
-                
-                if timeRestrictions.type == "daily_hours" then
-                    cycleText = "today"
-                elseif timeRestrictions.type == "weekly_days" then
-                    cycleText = "this week"
-                elseif timeRestrictions.type == "specific_dates" then
-                    cycleText = "on this date"
-                elseif timeRestrictions.type == "recurring" then
-                    cycleText = "this cycle"
-                end
-                
-                local errorMsg = "You have already redeemed this code " .. row.per_user_limit .. " times " .. cycleText .. ". Try again next cycle!"
-                return { success = false, error = errorMsg }
-            end
-        end
-    end
-
-    local items = safe_json_decode(row.items, {})
-    local jsonPath = '$."' .. uniqueId .. '"'
-    local cycleUpdateSql = ""
-    local cycleUpdateParams = {}
-    
-    if (row.cycle_based_limit == 1 or row.cycle_based_limit == true) and (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local currentCycle = TimeValidation.getCurrentCycle(timeRestrictions)
-        
-        if currentCycle then
-            local updatedCycleRedemptions = TimeValidation.updateUserCycleRedemptions(row.user_cycle_redemptions, currentCycle, uniqueId)
-            cycleUpdateSql = ", user_cycle_redemptions = ?"
-            table.insert(cycleUpdateParams, updatedCycleRedemptions)
-        end
-    end
-
-    local checkRow = MySQL.query.await(
-        'SELECT uses, per_user_limit, redeemed_by FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    )
-    
-    if not checkRow or #checkRow == 0 then
-        local errorMsg = locales("NOTIFY_INVALID_OR_EXPIRED") or "Invalid or expired code."
-        return { success = false, error = errorMsg }
-    end
-    
-    local checkRowData = checkRow[1]
-    
-    if checkRowData.uses <= 0 then
-        local errorMsg = locales("NOTIFY_CODE_FULLY_REDEEMED") or "This code has been fully redeemed."
-        return { success = false, error = errorMsg }
-    end
-    
-    local limit = tonumber(checkRowData.per_user_limit or 1) or 1
-    if limit > 0 then
-        local curCount = 0
-        if checkRowData.redeemed_by then
-            local okJ, parsed = pcall(json.decode, checkRowData.redeemed_by)
-            if okJ and type(parsed) == "table" then
-                local v = parsed[uniqueId]
-                if type(v) == "number" then curCount = v end
-            end
-        end
-        
-        if curCount >= limit then
-            local errorMsg = locales("NOTIFY_PER_USER_LIMIT_REACHED") or "You have reached the per-user redemption limit for this code."
-            return { success = false, error = errorMsg }
-        end
-    end
-
-    local reserved = MySQL.update.await(
-        'UPDATE midnight_codes SET uses = uses - 1 WHERE code = ? AND uses > 0 AND (expiry IS NULL OR expiry > NOW())',
-        { code }
-    )
-    if not reserved or reserved <= 0 then
-        local errorMsg = locales("NOTIFY_CODE_FULLY_REDEEMED") or "This code has been fully redeemed."
-        return { success = false, error = errorMsg }
-    end
-
-    local receivedSummary = {}
-    local allRewardsSuccessful = true
-    
-    for _, reward in ipairs(items) do
-        if reward.item then
-            local success = false
-            if Bridge.Inventory and Bridge.Inventory.AddItem then
-                local bridgeResult = Bridge.Inventory.AddItem(src, reward.item, reward.amount)
-                if not bridgeResult then
-                    if Bridge.Framework and Bridge.Framework.AddItem then
-                        success = Bridge.Framework.AddItem(src, reward.item, reward.amount)
-                    else
-                        success = false
-                    end
-                else
-                    success = true
-                end
-            elseif Bridge.Framework and Bridge.Framework.AddItem then
-                success = Bridge.Framework.AddItem(src, reward.item, reward.amount)
-            end
-            
-            if not success then
-                allRewardsSuccessful = false
-            else
-                table.insert(receivedSummary, string.format("📦 %dx %s", reward.amount or 1, reward.item))
-            end
-            
-        elseif reward.money then
-            local account = option or reward.option or "cash"
-            local success = Bridge.Framework.AddAccountBalance(src, account, reward.amount)
-            
-            if not success then
-                allRewardsSuccessful = false
-            else
-                table.insert(receivedSummary, string.format("💰 $%s (%s)", reward.amount or 0, account))
-            end
-            
-        elseif reward.vehicle then
-            local model = nil
-            if type(reward.vehicle) == "string" then
-                model = reward.vehicle
-            else
-                model = reward.model
-            end
-            local plate = addVehicleToGarage(model, playerName, uniqueId)
-            
-            if plate then
-                table.insert(receivedSummary, string.format("🚗 %s (Plate: %s)", model, plate))
-            else
-                allRewardsSuccessful = false
-                table.insert(receivedSummary, string.format("❌ Failed to add vehicle: %s", model))
-            end
-        end
-    end
-
-    if not allRewardsSuccessful then
-        MySQL.update.await('UPDATE midnight_codes SET uses = uses + 1 WHERE code = ?', { code })
-        local errorMsg = "Some rewards failed to be added."
-        return { success = false, error = errorMsg }
-    end
-
-    local currentRedeemed = checkRowData.redeemed_by or '{}'
-    local ok, parsed = pcall(json.decode, currentRedeemed)
-    if not ok or type(parsed) ~= "table" then
-        parsed = {}
-    end
-    
-    parsed[uniqueId] = (parsed[uniqueId] or 0) + 1
-    local newRedeemed = json.encode(parsed)
-    
-    MySQL.update.await('UPDATE midnight_codes SET redeemed_by = ? WHERE code = ?', { newRedeemed, code })
-    
-    if cycleUpdateSql ~= "" and #cycleUpdateParams > 0 then
-        MySQL.update.await('UPDATE midnight_codes SET user_cycle_redemptions = ? WHERE code = ?', { cycleUpdateParams[1], code })
-    end
-
-    local notifyMsg = table.concat(receivedSummary, "\n")
-    TriggerClientEvent("midnight-redeem:notifyUser", src, "Code Redeemed Successfully!", notifyMsg, "success")
-
-    local rewardData = { money = nil, items = {}, vehicles = {} }
-    for _, reward in ipairs(items) do
-        if reward.item then
-            rewardData.items[#rewardData.items + 1] = {
-                name = reward.item,
-                amount = reward.amount or 1
-            }
-        elseif reward.money then
-            rewardData.money = (rewardData.money or 0) + (reward.amount or 0)
-        elseif reward.vehicle then
-            local model = type(reward.vehicle) == "string" and reward.vehicle or reward.model
-            if model then
-                rewardData.vehicles[#rewardData.vehicles + 1] = model
-            end
-        end
-    end
-    if not rewardData.money or rewardData.money <= 0 then
-        rewardData.money = nil
-    end
-    if #rewardData.items == 0 then rewardData.items = nil end
-    if #rewardData.vehicles == 0 then rewardData.vehicles = nil end
-    
-    CreateThread(function()
-        SendToDiscord("Code Redeemed", string.format("**Code:** `%s`\n**Player:** `%s`\n**Rewards:**\n%s", code, playerName, notifyMsg), 16776960)
-    end)
-    
-    CreateThread(function()
-        local infoRow = (MySQL.query.await(
-            'SELECT items, per_user_limit, redeemed_by, uses, expiry FROM midnight_codes WHERE code = ? LIMIT 1',
-            { code }
-        ) or {})[1]
-
-        if infoRow then
-            local rewardStats = safe_json_decode(infoRow.items, {})
-            for _, reward in ipairs(rewardStats or {}) do
-                local rewardType, rewardName, rewardAmount = nil, nil, nil
-                
-                if reward.item then
-                    rewardType = "item"
-                    rewardName = reward.item
-                    rewardAmount = reward.amount or 1
-                elseif reward.money then
-                    rewardType = "money"
-                    rewardName = option or reward.option or "cash"
-                    rewardAmount = reward.amount or 0
-                elseif reward.vehicle then
-                    rewardType = "vehicle"
-                    local model = nil
-                    if type(reward.vehicle) == "string" then
-                        model = reward.vehicle
-                    else
-                        model = reward.model
-                    end
-                    rewardName = model
-                    rewardAmount = 1
-                end
-                
-                if rewardType and rewardName then
-                    MySQL.query.await([[
-                        INSERT INTO midnight_redeem_stats (reward_type, reward_name, reward_amount, redemption_count, last_redeemed)
-                        VALUES (?, ?, ?, 1, NOW())
-                        ON DUPLICATE KEY UPDATE
-                            redemption_count = redemption_count + 1,
-                            last_redeemed = NOW(),
-                            updated_at = NOW()
-                    ]], { rewardType, rewardName, rewardAmount })
-                end
-            end
-        end
-    end)
-    
-    return { success = true, rewards = rewardData }
-end)
-
-lib.callback.register("midnight-redeem:validateCode", function(src, code, option)
-    if not checkRedeemRateLimit(src) then
-        return { success = false, error = "Please wait before redeeming again." }
-    end
-    local uniqueId  = Bridge.Framework.GetPlayerIdentifier(src)
-    local row = (MySQL.query.await(
-        'SELECT items, per_user_limit, redeemed_by, restricted_to_enabled, restricted_to_type, restricted_to_value, time_locked, time_restrictions, time_restrictions_active, cycle_based_limit, user_cycle_redemptions, uses FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    ) or {})[1]
-
-    if not row then
-        return { success = false, error = locales("NOTIFY_INVALID_OR_EXPIRED") or "Invalid or expired code." }
-    end
-
-    local restrictionPass, restrictionError = enforcePlayerRestrictionForRow(src, row)
-    if not restrictionPass then
-        return { success = false, error = restrictionError }
-    end
-    
-    if row.uses <= 0 then
-        return { success = false, error = locales("NOTIFY_CODE_FULLY_REDEEMED") or "This code has been fully redeemed." }
-    end
-    
-    if (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local isValid, errorMessage = TimeValidation.isCodeTimeValid(timeRestrictions)
-        
-        if not isValid then
-            local message = errorMessage
-            if timeRestrictions.message and timeRestrictions.message ~= "" then
-                message = timeRestrictions.message
-            end
-            return { success = false, error = message }
-        end
-    end
-
-    if (row.cycle_based_limit == 1 or row.cycle_based_limit == true) and (row.time_locked == 1 or row.time_locked == true) and (row.time_restrictions_active == 1 or row.time_restrictions_active == true) then
-        local timeRestrictions = safe_json_decode(row.time_restrictions, {})
-        local currentCycle = TimeValidation.getCurrentCycle(timeRestrictions)
-        
-        if currentCycle then
-            local userCycleRedemptions = TimeValidation.getUserCycleRedemptions(row.user_cycle_redemptions, currentCycle)
-            local userRedemptionsInCycle = userCycleRedemptions[uniqueId] or 0
-            
-            if userRedemptionsInCycle >= row.per_user_limit then
-                local cycleText = ""
-                if timeRestrictions.type == "daily_hours" then
-                    cycleText = "today"
-                elseif timeRestrictions.type == "weekly_days" then
-                    cycleText = "this week"
-                elseif timeRestrictions.type == "specific_dates" then
-                    cycleText = "on this date"
-                elseif timeRestrictions.type == "recurring" then
-                    cycleText = "this cycle"
-                end
-                return { success = false, error = "You have already redeemed this code " .. row.per_user_limit .. " times " .. cycleText .. ". Try again next cycle!" }
-            end
-        end
-    end
-    
-    local limit = tonumber(row.per_user_limit or 1) or 1
-    if limit > 0 then
-        local curCount = 0
-        if row.redeemed_by then
-            local okJ, parsed = pcall(json.decode, row.redeemed_by)
-            if okJ and type(parsed) == "table" then
-                local v = parsed[uniqueId]
-                if type(v) == "number" then curCount = v end
-            end
-        end
-        
-        if curCount >= limit then
-            return { success = false, error = locales("NOTIFY_PER_USER_LIMIT_REACHED") or "You have reached the per-user redemption limit for this code." }
-        end
-    end
-
-    local checkRow = MySQL.query.await(
-        'SELECT uses FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-        { code }
-    )
-    
-    if not checkRow or #checkRow == 0 or checkRow[1].uses <= 0 then
-        return { success = false, error = locales("NOTIFY_INVALID_OR_EXPIRED") or "Invalid or expired code." }
-    end
-
-    return { success = true, validated = true }
-end)
-
-lib.callback.register("midnight-redeem:applyReward", function(src, code, option)
-    if not checkRedeemRateLimit(src) then
-        return { success = false, error = "Please wait before redeeming again." }
-    end
-    return { success = false, error = "Direct reward application is disabled. Please redeem again." }
-end)
-
 exports('GenerateRedeemCode', function(source, itemsJson, uses, expiryDays, customCode, perUserLimit, createdByOverride, timeRestrictions, playerRestriction)
-    HandleRedeemCode(source, itemsJson, uses, expiryDays, customCode, perUserLimit, createdByOverride, timeRestrictions, playerRestriction)
+    return HandleRedeemCode(source, itemsJson, uses, expiryDays, customCode, perUserLimit, createdByOverride, timeRestrictions, playerRestriction)
 end)
 
 RegisterServerEvent("zdiscord:generateRedeemCode", function(itemsJson, uses, expiryFlexible, customCode, perUserLimit)
@@ -2321,9 +968,9 @@ lib.callback.register("midnight-redeem:getAllCodes", function(source)
     if not requireAdmin(source, "VIEW_DASHBOARD") then
         return {}
     end
-    local results = exports.oxmysql:executeSync("SELECT code FROM midnight_codes")
+    local results = MySQL.query.await("SELECT code FROM midnight_codes") or {}
     local options = {}
-    for _, row in ipairs(results or {}) do
+    for _, row in ipairs(results) do
         table.insert(options, { label = row.code, value = row.code })
     end
     return options
@@ -2346,57 +993,56 @@ end)
 RegisterServerEvent("midnight-redeem:adminCheckCode", function(code)
     local src = source
     if not requireAdmin(src, "VIEW_DASHBOARD") then return end
-    exports.oxmysql:execute('SELECT * FROM midnight_codes WHERE code = ?', { code }, function(result)
-        if result[1] then
-            local row = result[1]
-            local items = json.decode(row.items or "[]")
-            local rewardList = {}
-            for _, reward in ipairs(items) do
-                if reward.item then
-                    table.insert(rewardList, string.format("📦 %dx %s", reward.amount or 1, reward.item))
-                elseif reward.money then
-                    table.insert(rewardList, string.format("💰 $%s (%s)", reward.amount or 0, reward.option or "cash"))
-                elseif reward.vehicle then
-                    local model = nil
-                    if type(reward.vehicle) == "string" then
-                        model = reward.vehicle
-                    else
-                        model = reward.model
-                    end
-                    table.insert(rewardList, string.format("🚗 Vehicle: %s", model or "Unknown"))
+    local result = MySQL.query.await('SELECT * FROM midnight_codes WHERE code = ?', { code })
+    if result and result[1] then
+        local row = result[1]
+        local items = safe_json_decode(row.items, {})
+        local rewardList = {}
+        for _, reward in ipairs(items) do
+            if reward.item then
+                table.insert(rewardList, string.format("📦 %dx %s", reward.amount or 1, reward.item))
+            elseif reward.money then
+                table.insert(rewardList, string.format("💰 $%s (%s)", reward.amount or 0, reward.option or "cash"))
+            elseif reward.vehicle then
+                local model = nil
+                if type(reward.vehicle) == "string" then
+                    model = reward.vehicle
+                else
+                    model = reward.model
                 end
+                table.insert(rewardList, string.format("🚗 Vehicle: %s", model or "Unknown"))
             end
-
-            local daysLeft = "Never"
-            if row.expiry then
-                local expiryTime
-                if type(row.expiry) == "number" then
-                    expiryTime = math.floor(row.expiry / 1000)
-                elseif type(row.expiry) == "string" and #row.expiry >= 10 then
-                    expiryTime = os.time({
-                        year = tonumber(row.expiry:sub(1,4)),
-                        month = tonumber(row.expiry:sub(6,7)),
-                        day = tonumber(row.expiry:sub(9,10)),
-                        hour = tonumber(row.expiry:sub(12,13)) or 0,
-                        min = tonumber(row.expiry:sub(15,16)) or 0,
-                        sec = tonumber(row.expiry:sub(18,19)) or 0
-                    })
-                end
-                if expiryTime then
-                    local now = os.time()
-                    local diff = math.floor((expiryTime - now) / 86400)
-                    daysLeft = diff >= 0 and tostring(diff) or "Expired"
-                end
-            end
-
-            local info = ("Code: %s\nUses Left: %s\nDays Left: %s\nRewards:\n%s"):format(
-                row.code, row.uses, daysLeft, table.concat(rewardList, "\n")
-            )
-            Bridge.Notify.SendNotify(src, info, locales("NOTIFY_INFO"), 15000)
-        else
-            Bridge.Notify.SendNotify(src, locales("NOTIFY_NO_CODE_FOUND"), "error", 6000)
         end
-    end)
+
+        local daysLeft = "Never"
+        if row.expiry then
+            local expiryTime
+            if type(row.expiry) == "number" then
+                expiryTime = math.floor(row.expiry / 1000)
+            elseif type(row.expiry) == "string" and #row.expiry >= 10 then
+                expiryTime = os.time({
+                    year = tonumber(row.expiry:sub(1,4)),
+                    month = tonumber(row.expiry:sub(6,7)),
+                    day = tonumber(row.expiry:sub(9,10)),
+                    hour = tonumber(row.expiry:sub(12,13)) or 0,
+                    min = tonumber(row.expiry:sub(15,16)) or 0,
+                    sec = tonumber(row.expiry:sub(18,19)) or 0
+                })
+            end
+            if expiryTime then
+                local now = os.time()
+                local diff = math.floor((expiryTime - now) / 86400)
+                daysLeft = diff >= 0 and tostring(diff) or "Expired"
+            end
+        end
+
+        local info = ("Code: %s\nUses Left: %s\nDays Left: %s\nRewards:\n%s"):format(
+            row.code, row.uses, daysLeft, table.concat(rewardList, "\n")
+        )
+        Bridge.Notify.SendNotify(src, info, locales("NOTIFY_INFO"), 15000)
+    else
+        Bridge.Notify.SendNotify(src, locales("NOTIFY_NO_CODE_FOUND"), "error", 6000)
+    end
 end)
 
 lib.callback.register("midnight-redeem:checkEditPermission", function(source)
@@ -2587,6 +1233,44 @@ RegisterServerEvent("midnight-redeem:updateCode", function(payload)
     if not result.success then
         Bridge.Notify.SendNotify(src, result.error or (locales("NOTIFY_FAILED_UPDATE") or "Failed to update code."), "error", 6000)
     end
+end)
+
+lib.callback.register("midnight-redeem:adminCreateCode", function(src, itemsJson, uses, expiryDays, customCode, perUserLimit, timeRestrictions, playerRestriction)
+    if not requireAdmin(src, "CREATE_CODES") then
+        return { success = false, error = "Permission denied" }
+    end
+    HandleRedeemCode(src, itemsJson, uses, expiryDays, customCode, perUserLimit, nil, timeRestrictions, playerRestriction)
+    if customCode and customCode ~= "" then
+        local inserted = MySQL.scalar.await('SELECT code FROM midnight_codes WHERE code = ? LIMIT 1', { customCode })
+        if inserted then
+            return { success = true }
+        end
+    end
+    return { success = false, error = "Failed to create code" }
+end)
+
+lib.callback.register("midnight-redeem:adminUpdateCode", function(src, payload)
+    if not requireAdmin(src, "EDIT_CODES") then
+        return { success = false, error = "Permission denied" }
+    end
+    return updateRedeemCodeInternal(src, payload, { silent = true })
+end)
+
+lib.callback.register("midnight-redeem:adminDeleteCode", function(src, code)
+    if not requireAdmin(src, "DELETE_CODES") then
+        return { success = false, error = "Permission denied" }
+    end
+    if not code or code == "" then
+        return { success = false, error = "No code specified" }
+    end
+    local affected = MySQL.update.await('DELETE FROM midnight_codes WHERE code = ?', { code })
+    if (affected or 0) > 0 then
+        refreshDashboardData(nil)
+        broadcastDashboardAfterRefresh(src)
+        SendToDiscord("Code Deleted", string.format("**Code:** `%s`\n**admin** `%s`.", code, GetPlayerName(src)), 15158332)
+        return { success = true }
+    end
+    return { success = false, error = locales("NOTIFY_CODE_NOT_FOUND", code) or "Code not found" }
 end)
 
 
@@ -2808,22 +1492,7 @@ RegisterCommand("adminredeem", function(src)
         return
     end
 
-    if not Checkadmin(src) then
-        return
-    end
-    
-    local allData = {
-        stats = _dashboardData.stats or {},
-        weekly = _dashboardData.weekly or {},
-        daily = _dashboardData.daily or {},
-        codes = _dashboardData.codes or {},
-        allCodes = _dashboardData.allCodes or {},
-        rewards = _dashboardData.rewards or {}
-    }
-    
-    TriggerClientEvent("midnight-redeem:openAdminMenu", src)
-    registerAdminClient(src)
-    TriggerClientEvent("midnight-redeem:sendAllDashboardData", src, allData)
+    TriggerClientEvent("midnight-redeem:requestOpenAdminMenu", src)
 end, false)
 
 RegisterCommand("redeemcode", function(src)
@@ -2931,6 +1600,14 @@ function HandleBulkCodeGeneration(source, amount, pattern, uses, perUserLimit, e
     if not rewards or #rewards == 0 then
         if hasPlayer then
             Bridge.Notify.SendNotify(source, "No rewards specified. Please add at least one reward.", "error", 6000)
+        end
+        return false
+    end
+
+    local rewardsOk, rewardsErr = validateRewardsPayload(rewards)
+    if not rewardsOk then
+        if hasPlayer then
+            Bridge.Notify.SendNotify(source, rewardsErr or "Invalid rewards.", "error", 6000)
         end
         return false
     end
@@ -3044,6 +1721,14 @@ RegisterServerEvent("midnight-redeem:bulkGenerateCodes", function(amount, patter
         return Bridge.Notify.SendNotify(src, locales("NOTIFY_PERMISSION_DENIED"), "error", 6000)
     end
     HandleBulkCodeGeneration(src, amount, pattern, uses, perUserLimit, expiryHours, rewards)
+end)
+
+lib.callback.register("midnight-redeem:adminBulkGenerateCodes", function(src, amount, pattern, uses, perUserLimit, expiryHours, rewards)
+    if not requireAdmin(src, "CREATE_CODES") then
+        return { success = false, error = "Permission denied" }
+    end
+    local ok = HandleBulkCodeGeneration(src, amount, pattern, uses, perUserLimit, expiryHours, rewards)
+    return { success = ok == true }
 end)
 
 lib.callback.register("midnight-redeem:checkCodeName", function(source, codeName)
@@ -3177,49 +1862,6 @@ lib.callback.register("midnight-redeem:deleteSavedTemplate", function(source, te
         return { success = true }
     end
     return { success = false, error = "Template not found" }
-end)
-
-lib.callback.register("midnight-redeem:checkCodeRewards", function(source, code)
-    if not code or code == "" then
-        return { success = true, hasMoneyRewards = false }
-    end
-    
-    local success, result = pcall(function()
-        local rows = MySQL.query.await(
-            'SELECT items FROM midnight_codes WHERE code = ? AND (expiry IS NULL OR expiry > NOW()) LIMIT 1',
-            { code }
-        )
-        
-        if not rows or #rows == 0 then
-            return { success = true, hasMoneyRewards = false }
-        end
-        
-        local items = rows[1].items
-        if not items or items == "" then
-            return { success = true, hasMoneyRewards = false }
-        end
-
-        local parsedItems = safe_json_decode(items, {})
-        if type(parsedItems) ~= "table" then
-            return { success = true, hasMoneyRewards = false }
-        end
-
-        local hasMoney = false
-        for _, item in ipairs(parsedItems) do
-            if (item.category == "money_options" and item.money) or item.money then
-                hasMoney = true
-                break
-            end
-        end
-        
-        return { success = true, hasMoneyRewards = hasMoney }
-    end)
-    
-    if not success then
-        return { success = true, hasMoneyRewards = false }
-    end
-    
-    return result
 end)
 
 lib.callback.register("midnight-redeem:createCode", function(source, codeData)
@@ -3417,10 +2059,32 @@ AddEventHandler('onResourceStart', function(resource)
     end)
 end)
 
+lib.callback.register("midnight-redeem:requestAdminUI", function(src)
+    if blockIfDead(src) then
+        return { success = false }
+    end
+    if not requireAdminSilent(src, "VIEW_DASHBOARD") then
+        return { success = false }
+    end
+    registerAdminClient(src)
+    return { success = true, data = buildAllDashboardData() }
+end)
+
 lib.callback.register("midnight-redeem:getUserPermissions", function(source)
-    if not Checkadmin(source) then
-        local defaultRole, defaultLevel = getDefaultRole()
-        return { role = defaultRole, level = defaultLevel, permissions = buildUserPermissionFlags(source) }
+    if not requireAdminSilent(source, "VIEW_DASHBOARD") then
+        return {
+            role = "none",
+            level = 0,
+            permissions = {
+                canCreate = false,
+                canEdit = false,
+                canDelete = false,
+                canViewDashboard = false,
+                canManagePermissions = false,
+                canAccessColorSettings = false,
+                hasFullAccess = false,
+            },
+        }
     end
 
     local identifiers = GetPlayerIdentifiers(source)
@@ -3706,22 +2370,6 @@ RegisterNetEvent("midnight-redeem:getRewardsStats", function()
     local result = _dashboardData.rewards or getRewardsStats()
     TriggerClientEvent("midnight-redeem:sendRewardsStats", src, result)
 end)
-
-function getWeekStart(timestamp)
-    local date = os.date("*t", timestamp)
-    local dayOfWeek = date.wday
-    local mondayOffset = (dayOfWeek == 1) and 6 or (dayOfWeek - 2)
-    local weekStart = timestamp - (mondayOffset * 24 * 60 * 60)
-    
-    local weekStartDate = os.date("*t", weekStart)
-    weekStartDate.hour = 0
-    weekStartDate.min = 0
-    weekStartDate.sec = 0
-    
-    return os.time(weekStartDate)
-end
-
-local TimeValidation = {}
 
 function TimeValidation.isCodeTimeValid(timeRestrictions)
     if not timeRestrictions or not timeRestrictions.enabled then

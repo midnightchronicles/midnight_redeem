@@ -44,5 +44,38 @@ function AdminHasPermission(source, permission)
     return AdminIsBridgeOrAceAdmin(source)
 end
 
+--- When source = 0 (server automation), optionally restrict which resources may call GenerateRedeemCode.
+function CanInvokeExport(source)
+    if type(source) == "number" and source > 0 then
+        return AdminHasPermission(source, "CREATE_CODES")
+    end
+
+    local mode = tostring(EXPORT_TRUST_MODE or "open"):lower()
+    if mode ~= "allowlist" then
+        return true
+    end
+
+    local invoker = GetInvokingResource and GetInvokingResource() or nil
+    local selfName = resourceName
+
+    if not invoker or invoker == "" then
+        return true
+    end
+
+    if invoker == selfName then
+        return true
+    end
+
+    for _, allowed in ipairs(EXPORT_ALLOWED_RESOURCES or {}) do
+        if invoker == allowed then
+            return true
+        end
+    end
+
+    print(("[midnight_redeem] [SECURITY] Blocked export from unauthorized resource: %s"):format(tostring(invoker)))
+    return false
+end
+
 exports('AdminIsBridgeOrAceAdmin', AdminIsBridgeOrAceAdmin)
 exports('AdminHasPermission', AdminHasPermission)
+exports('CanInvokeExport', CanInvokeExport)

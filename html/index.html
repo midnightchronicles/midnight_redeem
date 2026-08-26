@@ -3445,6 +3445,13 @@
     window.showCustomNotification = function(title, message, type = 'error') {
       const existing = document.querySelector('.custom-notification');
       if (existing) existing.remove();
+
+      const escape = (value) => String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
       
       const notification = document.createElement('div');
       notification.className = 'custom-notification';
@@ -3452,8 +3459,8 @@
         <div class="custom-notification-content">
           <div class="custom-notification-icon">${type === 'error' ? '<i class="fas fa-exclamation-triangle"></i>' : '<i class="fas fa-check"></i>'}</div>
           <div class="custom-notification-text">
-            <div class="custom-notification-title">${title}</div>
-            <div class="custom-notification-message">${message}</div>
+            <div class="custom-notification-title">${escape(title)}</div>
+            <div class="custom-notification-message">${escape(message)}</div>
           </div>
           <button class="custom-notification-close" onclick="this.parentElement.parentElement.remove()"><i class="fas fa-times"></i></button>
         </div>

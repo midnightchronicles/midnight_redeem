@@ -4,7 +4,7 @@ lua54 'yes'
 
 ui_page 'html/index.html'
 
-version '2.0.1'
+version '2.0.2'
 description 'Redeem System'
 author 'Midnight Chronicles'
 
@@ -19,6 +19,8 @@ server_scripts {
     'server/admin_check.lua',
     'server/runtime_config.lua',
     'server/version_check.lua',
+    'server/dashboard.lua',
+    'server/redeem.lua',
     'server/main.lua',
     'server/shadow_ai.lua'
 }
@@ -30,15 +32,6 @@ shared_scripts {
 
 client_scripts {
     'client/*.lua'
-}
-
-escrow_ignore {
-    'server/permissions.lua',
-    'server/admin_check.lua',
-    'server/runtime_config.lua',
-    'server/version_check.lua',
-    'shared/init.lua',
-    'locales/*.json',
 }
 
 dependencies {

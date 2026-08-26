@@ -25,6 +25,19 @@ REQUIRE_PERMISSION = true  -- Set to false to use framework admin check (all adm
 DEFAULT_ROLE = "staff"  -- Default role for auto-assigned framework admins (staff, manager, or owner)
 
 -- ========================================
+-- EXPORT TRUST (GenerateRedeemCode with source = 0)
+-- ========================================
+-- "open"      = any server resource may call the export (default, backward compatible)
+-- "allowlist" = only resources listed in EXPORT_ALLOWED_RESOURCES (+ internal self-calls)
+EXPORT_TRUST_MODE = "open"
+
+EXPORT_ALLOWED_RESOURCES = {
+    "zdiscord",
+    -- "my_tebex_handler",
+    -- "my_shop",
+}
+
+-- ========================================
 -- PERMISSION ACTIONS CONFIGURATION
 -- ========================================
 -- Configure which roles can perform each action (please contact support if you need different levels adding
@@ -63,4 +76,12 @@ end)
 
 exports('GetPermissionActionsConfig', function()
     return PERMISSION_ACTIONS_CONFIG
+end)
+
+exports('GetExportTrustMode', function()
+    return EXPORT_TRUST_MODE
+end)
+
+exports('GetExportAllowedResources', function()
+    return EXPORT_ALLOWED_RESOURCES
 end)

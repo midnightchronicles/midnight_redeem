@@ -81,11 +81,11 @@ local function logCheckResult(info)
         print(("^1[midnight_redeem] UPDATE AVAILABLE: installed %s -> latest %s^7"):format(current, info.latestTag or info.latest))
         print(("^1[midnight_redeem] Download: %s^7"):format(info.releaseUrl or RELEASES_URL))
         if info.releaseNotes and info.releaseNotes ~= "" then
-            print("^1[midnight_redeem] Release notes:^7")
+            print("^4[midnight_redeem] Release notes:^7")
             for line in info.releaseNotes:gmatch("[^\n]+") do
                 local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
                 if trimmed ~= "" then
-                    print(("^1  - %s^7"):format(trimmed))
+                    print(("^4  - %s^7"):format(trimmed))
                 end
             end
         end

@@ -89,6 +89,16 @@
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
     }
+
+    function escapeJsString(str) {
+      if (str == null) return '';
+      return String(str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n');
+    }
   
     function toast(title, message, type='info', ms=2500){
       const host = doc.getElementById('toast-root');
@@ -128,6 +138,11 @@
   
     async function loadLocale(locale) {
       try {
+        const safeLocale = String(locale || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!safeLocale) {
+          return await loadLocale(fallbackLocale);
+        }
+        locale = safeLocale;
         let response;
         let success = false;
         let lastError = null;
@@ -358,11 +373,26 @@
     }
     
     function updatePermissionsUI(permissions) {
+      if (!permissions || permissions.role === 'none' || (permissions.level || 0) < 1) {
+        permissions = {
+          role: 'none',
+          level: 0,
+          permissions: {
+            canCreate: false,
+            canEdit: false,
+            canDelete: false,
+            canViewDashboard: false,
+            canManagePermissions: false,
+            canAccessColorSettings: false,
+            hasFullAccess: false,
+          },
+        };
+      }
       
       const currentRoleElement = doc.getElementById('currentRole');
       if (currentRoleElement) {
-        const role = permissions.role || 'staff';
-        currentRoleElement.textContent = role.toUpperCase();
+        const role = permissions.role === 'none' ? 'none' : (permissions.role || 'staff');
+        currentRoleElement.textContent = role === 'none' ? 'NONE' : role.toUpperCase();
         currentRoleElement.classList.remove('loading');
 
         currentRoleElement.className = 'role-badge';
@@ -376,7 +406,7 @@
       }
       
       const permissionLevelElement = doc.getElementById('permissionLevel');
-      const level = permissions.level || 1;
+      const level = permissions.level || 0;
       isOwnerUser = permissions.role === 'owner' || level >= 3 || !!(permissions.permissions && permissions.permissions.hasFullAccess);
       setupOwnerOnlyUI();
 
@@ -406,10 +436,10 @@
 
       const permissionActions = doc.getElementById('permissionActions');
       if (permissionActions) {
-        const level = permissions.level || 1;
-        if (level >= 2) {
+        const permLevel = permissions.level || 0;
+        const canManage = (permissions.permissions && permissions.permissions.canManagePermissions) || permLevel >= 2;
+        if (canManage) {
           permissionActions.style.display = 'block';
-
           loadUserList();
         } else {
           permissionActions.style.display = 'none';
@@ -418,8 +448,9 @@
       
       const codeSettingsSection = doc.getElementById('codeSettingsSection');
       if (codeSettingsSection) {
-        const level = permissions.level || 1;
-        if (level >= 2) {
+        const permLevel = permissions.level || 0;
+        const canAccess = (permissions.permissions && permissions.permissions.canAccessColorSettings) || permLevel >= 2;
+        if (canAccess) {
           codeSettingsSection.style.display = 'block';
         } else {
           codeSettingsSection.style.display = 'none';
@@ -428,8 +459,8 @@
       
       const bulkGenerateBtn = doc.getElementById('bulkGenerateBtn');
       if (bulkGenerateBtn) {
-        const level = permissions.level || 1;
-        const canBulkGenerate = level >= 2;
+        const permLevel = permissions.level || 0;
+        const canBulkGenerate = (permissions.permissions && permissions.permissions.canCreate) || permLevel >= 2;
         if (canBulkGenerate) {
           bulkGenerateBtn.style.display = '';
         } else {
@@ -439,8 +470,8 @@
       
       const permissionsBtn = doc.getElementById('permissionsBtn');
       if (permissionsBtn) {
-        const level = permissions.level || 1;
-        const canManagePermissions = (permissions.permissions && permissions.permissions.canManagePermissions) || level >= 2;
+        const permLevel = permissions.level || 0;
+        const canManagePermissions = (permissions.permissions && permissions.permissions.canManagePermissions) || permLevel >= 2;
         if (canManagePermissions) {
           permissionsBtn.style.display = '';
         } else {
@@ -450,8 +481,8 @@
       
       const editCodeBtn = doc.getElementById('editCodeBtn');
       if (editCodeBtn) {
-        const level = permissions.level || 1;
-        const canEdit = (permissions.permissions && permissions.permissions.canEdit) || level >= 2;
+        const permLevel = permissions.level || 0;
+        const canEdit = (permissions.permissions && permissions.permissions.canEdit) || permLevel >= 2;
         if (canEdit) {
           editCodeBtn.style.display = '';
         } else {
@@ -461,8 +492,8 @@
       
       const deleteCodeBtn = doc.getElementById('deleteCodeBtn');
       if (deleteCodeBtn) {
-        const level = permissions.level || 1;
-        const canDelete = (permissions.permissions && permissions.permissions.canDelete) || level >= 2;
+        const permLevel = permissions.level || 0;
+        const canDelete = (permissions.permissions && permissions.permissions.canDelete) || permLevel >= 2;
         if (canDelete) {
           deleteCodeBtn.style.display = '';
         } else {
@@ -472,8 +503,8 @@
       
       const deleteEdit = doc.getElementById('deleteEdit');
       if (deleteEdit) {
-        const level = permissions.level || 1;
-        const canDelete = (permissions.permissions && permissions.permissions.canDelete) || level >= 2;
+        const permLevel = permissions.level || 0;
+        const canDelete = (permissions.permissions && permissions.permissions.canDelete) || permLevel >= 2;
         if (canDelete) {
           deleteEdit.style.display = '';
         } else {
@@ -581,7 +612,7 @@
       try { applyLocale(); } catch (_) {}
       switch (name) {
         case 'admin-dashboard':
-          Promise.all([loadDashboard(), loadUserPermissions()]);
+          Promise.all([loadDashboard(), loadUserPermissions()]).catch(err => console.error('Dashboard load failed:', err));
           break;
         case 'create-code':
           openWizardModal();
@@ -590,13 +621,13 @@
           initShadowRoute();
           break;
         case 'admin-codes':
-          Promise.all([loadAllCodes(), loadUserPermissions()]);
+          Promise.all([loadAllCodes(), loadUserPermissions()]).catch(err => console.error('Codes load failed:', err));
           break;
         case 'code-view':
-          Promise.all([loadCodeView(), loadUserPermissions()]);
+          Promise.all([loadCodeView(), loadUserPermissions()]).catch(err => console.error('Code view load failed:', err));
           break;
         case 'code-edit':
-          Promise.all([loadCodeEdit(), loadUserPermissions()]);
+          Promise.all([loadCodeEdit(), loadUserPermissions()]).catch(err => console.error('Code edit load failed:', err));
           break;
         case 'admin-settings':
           showSettingsSection('displaySettingsSection');
@@ -873,12 +904,20 @@
       }
     }
   
-    function nui(action, data={}){
-      return fetch(`https://${PRN}/${action}`, {
+    async function nui(action, data={}){
+      const response = await fetch(`https://${PRN}/${action}`, {
         method:'POST',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify(data)
       });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      try {
+        return await response.json();
+      } catch (_) {
+        return { success: true };
+      }
     }
   
   
@@ -1359,26 +1398,32 @@
       }
     }
   
+    let _permLoadedAt = 0;
+    const PERM_CACHE_MS = 30000;
+
     async function loadUserPermissions(force = false) {
       try {
         if (!force && window.userPermissions?.role && typeof window.userPermissions.level === 'number') {
-          updatePermissionsUI(window.userPermissions);
-          return;
+          if (Date.now() - _permLoadedAt < PERM_CACHE_MS) {
+            updatePermissionsUI(window.userPermissions);
+            return;
+          }
         }
 
         const response = await nuiRet('getUserPermissions', {});
         
         if (response && response.role && typeof response.level === 'number') {
           window.userPermissions = response;
+          _permLoadedAt = Date.now();
           updatePermissionsUI(response);
         } else {
-          window.userPermissions = { role: 'staff', level: 1 };
-          updatePermissionsUI({ role: 'staff', level: 1 });
+          window.userPermissions = { role: 'none', level: 0, permissions: {} };
+          updatePermissionsUI({ role: 'none', level: 0, permissions: {} });
         }
       } catch (error) {
         console.error('Failed to load user permissions:', error);
-        window.userPermissions = { role: 'staff', level: 1 };
-        updatePermissionsUI({ role: 'staff', level: 1 });
+        window.userPermissions = { role: 'none', level: 0, permissions: {} };
+        updatePermissionsUI({ role: 'none', level: 0, permissions: {} });
       }
     }
   
@@ -1437,13 +1482,13 @@
                   <div class="user-item">
                     <div class="user-info">
                       <span class="user-status">${onlineStatus}</span>
-                      <span class="user-name">${user.name}</span>
-                      <span class="user-role">${user.role}</span>
-                      <span class="user-level">(Level: ${user.level})</span>
+                      <span class="user-name">${escapeHtml(user.name)}</span>
+                      <span class="user-role">${escapeHtml(user.role)}</span>
+                      <span class="user-level">(Level: ${escapeHtml(user.level)})</span>
                     </div>
                     <div class="user-actions">
-                      ${canEdit ? `<button class="btn btn-xs btn-secondary" onclick="editUserRole('${user.identifier}', '${user.name}', '${user.role}')">Edit</button>` : ''}
-                      ${canDelete ? `<button class="btn btn-xs btn-danger" onclick="showDeleteUserModal('${user.identifier}')">Delete</button>` : ''}
+                      ${canEdit ? `<button class="btn btn-xs btn-secondary" onclick="editUserRole('${escapeJsString(user.identifier)}', '${escapeJsString(user.name)}', '${escapeJsString(user.role)}')">Edit</button>` : ''}
+                      ${canDelete ? `<button class="btn btn-xs btn-danger" onclick="showDeleteUserModal('${escapeJsString(user.identifier)}')">Delete</button>` : ''}
                     </div>
                   </div>
                 `;
@@ -2261,6 +2306,9 @@
         } else {
           toast('Error', 'Template not found', 'error');
         }
+      }).catch(err => {
+        console.error('Failed to load saved templates:', err);
+        toast('Error', 'Failed to load saved templates', 'error');
       });
     }
   
@@ -2951,8 +2999,12 @@
           playerRestriction: playerRestriction
         };
 
-        toast('Create Code', 'Request sent.', 'success');
-        await nui('adminCreate', createData);
+        toast('Create Code', 'Creating code...', 'info');
+        const result = await nuiRet('adminCreate', createData);
+        if (!result || result.success === false) {
+          toast('Creation Error', result?.error || 'Failed to create code', 'error');
+          return;
+        }
         
         toast('Code Generated', 'Code generated successfully', 'success');
         hideWizardModal();
@@ -3129,7 +3181,7 @@
       }
       
       try {
-        await nui('bulkGenerateCodes', {
+        const result = await nuiRet('bulkGenerateCodes', {
           amount: amount,
           pattern: pattern,
           uses: uses,
@@ -3137,6 +3189,10 @@
           expiryHours: expiry,
           rewards: rewards
         });
+        if (!result || result.success === false) {
+          toast('Generation Error', result?.error || 'Bulk generation failed', 'error');
+          return;
+        }
         hideBulkGenerateModal();
         refreshAll();
       } catch (error) {
@@ -3155,13 +3211,14 @@
         if (loadingState) {
           loadingState.style.display = 'none';
         }
-      } else {
-        if (codeList) {
-          codeList.innerHTML = '<div class="empty-state">Loading codes...</div>';
-        }
-        if (loadingState) {
-          loadingState.style.display = 'none';
-        }
+        return;
+      }
+
+      if (codeList) {
+        codeList.innerHTML = '<div class="empty-state">Loading codes...</div>';
+      }
+      if (loadingState) {
+        loadingState.style.display = 'none';
       }
       
       try {
@@ -3683,7 +3740,11 @@
           return;
         }
         
-        await nui('deleteCode', { code: codeText });
+        const result = await nuiRet('deleteCode', { code: codeText });
+        if (!result || result.success === false) {
+          toast('Error', result?.error || 'Failed to delete code', 'error');
+          return;
+        }
         toast('Success', 'Code deleted successfully', 'success');
         
   
@@ -3901,8 +3962,8 @@
                 <div class="reward-card">
                   <div class="reward-icon"><i class="fas fa-box"></i></div>
                   <div class="reward-amount">
-                    <span class="reward-name">${reward.item}</span>
-                    <span class="reward-value">${reward.amount || 1}x</span>
+                    <span class="reward-name">${escapeHtml(reward.item)}</span>
+                    <span class="reward-value">${escapeHtml(reward.amount || 1)}x</span>
                   </div>
                 </div>
               `;
@@ -3911,8 +3972,8 @@
                 <div class="reward-card">
                   <div class="reward-icon"><i class="fas fa-dollar-sign"></i></div>
                   <div class="reward-amount">
-                    <span class="reward-name">${reward.option || 'cash'}</span>
-                    <span class="reward-value">$${reward.amount || 0}</span>
+                    <span class="reward-name">${escapeHtml(reward.option || 'cash')}</span>
+                    <span class="reward-value">$${escapeHtml(reward.amount || 0)}</span>
                   </div>
                 </div>
               `;
@@ -3921,7 +3982,7 @@
                 <div class="reward-card">
                   <div class="reward-icon"><i class="fas fa-car"></i></div>
                   <div class="reward-amount">
-                    <span class="reward-name">${reward.model || reward.vehicle}</span>
+                    <span class="reward-name">${escapeHtml(reward.model || reward.vehicle)}</span>
                     <span class="reward-value">Vehicle</span>
                   </div>
                 </div>
@@ -3956,8 +4017,8 @@
           entries.sort((a, b) => (b[1] || 0) - (a[1] || 0));
           const html = entries.map(([userId, count]) => (
             `<div class="redemption-item">
-               <span class="redemption-player">${userId}</span>
-               <span class="redemption-count">${count}</span>
+               <span class="redemption-player">${escapeHtml(userId)}</span>
+               <span class="redemption-count">${escapeHtml(count)}</span>
              </div>`
           )).join('');
           redemptionsContainer.innerHTML = html;
@@ -4109,9 +4170,9 @@
         
         html += `
           <tr>
-            <td>${description}</td>
-            <td>${reward.amount}</td>
-            <td>${reward.type || 'item'}</td>
+            <td>${escapeHtml(description)}</td>
+            <td>${escapeHtml(reward.amount)}</td>
+            <td>${escapeHtml(reward.type || 'item')}</td>
             <td>
               <button class="btn btn-xs btn-danger" onclick="removeEditReward(${index})">Remove</button>
             </td>
@@ -4153,7 +4214,7 @@
       }
       
       try {
-        await nui('updateCode', {
+        const result = await nuiRet('updateCode', {
           originalCode: originalCode,
           newCode: newCode,
           uses: uses,
@@ -4166,6 +4227,10 @@
             value: restrictionValue
           }
         });
+        if (!result || result.success === false) {
+          toast('Error', result?.error || 'Failed to update code', 'error');
+          return;
+        }
         
         toast('Success', 'Code updated successfully', 'success');
         showRoute('admin-codes');
@@ -4197,6 +4262,7 @@
     
     let currentRedeemCode = '';
     let selectedAccount = 'cash';
+    let _redeemUiDebounceTimer = null;
     
     function initRedeemUI() {
       const redeemInput = doc.getElementById('redeemInput');
@@ -4211,7 +4277,7 @@
         
   
         if (currentRedeemCode.length > 0) {
-          checkCodeForMoneyRewards(currentRedeemCode);
+          scheduleRedeemUiStateQuery(currentRedeemCode);
         } else {
           hideMoneyOptions();
         }
@@ -4248,27 +4314,29 @@
       }
     }
     
-    function checkCodeForMoneyRewards(code) {
-  
-      
-  
+    function scheduleRedeemUiStateQuery(code) {
+      if (_redeemUiDebounceTimer) {
+        clearTimeout(_redeemUiDebounceTimer);
+      }
+
       const isValidCodeFormat = code.length >= 6 && (
         code.includes('-') ||
         code.match(/^[A-Za-z0-9]{6,}$/)
       );
-      
-  
-      
+
       if (!isValidCodeFormat) {
-  
         hideMoneyOptions();
         return;
       }
-      
-  
-      
-  
-      fetch(`https://${PRN}/checkCodeRewards`, {
+
+      _redeemUiDebounceTimer = setTimeout(() => {
+        _redeemUiDebounceTimer = null;
+        queryRedeemUiState(code);
+      }, 500);
+    }
+
+    function queryRedeemUiState(code) {
+      fetch(`https://${PRN}/queryRedeemUiState`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -4277,15 +4345,14 @@
       })
       .then(response => response.json())
       .then(result => {
-  
-        if (result.success && result.hasMoneyRewards) {
+        if (result && result.ready === true && result.showMoneyChoice === true) {
           showMoneyOptions();
         } else {
           hideMoneyOptions();
         }
       })
       .catch(error => {
-        console.error('[DEBUG] Error checking code rewards:', error);
+        console.error('[midnight_redeem] queryRedeemUiState error:', error);
         hideMoneyOptions();
       });
     }
@@ -4405,14 +4472,14 @@
     
     function submitRedeemCode() {
       const redeemBtn = doc.getElementById('redeemBtn');
+      if (!redeemBtn) return;
       const btnText = redeemBtn.querySelector('.btn-text');
       const btnIcon = redeemBtn.querySelector('.btn-icon');
       const app = doc.getElementById('app');
       
-  
       redeemBtn.disabled = true;
-      btnText.textContent = 'Redeeming...';
-      btnIcon.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+      if (btnText) btnText.textContent = 'Redeeming...';
+      if (btnIcon) btnIcon.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
       
       const submitTitle = typeof t === 'function' ? t('UI_TOAST_SUBMITTING_CODE') : 'Submitting Code';
       const submitMessage = typeof t === 'function' ? t('UI_TOAST_SUBMITTING_CODE_MESSAGE') : 'Validating your code...';
@@ -4428,7 +4495,11 @@
       };
       
       const shakeDelayMs = 5000;
-      setTimeout(() => {
+      if (window._pendingRedeemTimer) {
+        clearTimeout(window._pendingRedeemTimer);
+      }
+      window._pendingRedeemTimer = setTimeout(() => {
+        window._pendingRedeemTimer = null;
         fetch(`https://${PRN}/playerRedeem`, {
           method: 'POST',
           headers: {
@@ -5994,6 +6065,10 @@
             showRoute('player');
           }
         } else if (d.action === 'hideUI') {
+          if (window._pendingRedeemTimer) {
+            clearTimeout(window._pendingRedeemTimer);
+            window._pendingRedeemTimer = null;
+          }
           root.classList.remove('visible'); 
           root.classList.add('hidden');
           resetWizard();
@@ -6317,18 +6392,18 @@
             templateCard.dataset.category = category;
             templateCard.dataset.name = name;
             templateCard.innerHTML = `
-              <div class="template-name">${name}</div>
+              <div class="template-name">${escapeHtml(name)}</div>
               <div class="template-preview">
                 ${rewardsArray.slice(0, 3).map(reward => {
-                  if (reward.item) return `<i class='fas fa-box'></i> ${reward.amount || 1}x ${reward.item}`;
-                  if (reward.money) return `<i class='fas fa-dollar-sign'></i> $${reward.amount || 0}`;
-                  if (reward.vehicle) return `<i class='fas fa-car'></i> ${reward.model || reward.vehicle}`;
+                  if (reward.item) return `<i class='fas fa-box'></i> ${escapeHtml(reward.amount || 1)}x ${escapeHtml(reward.item)}`;
+                  if (reward.money) return `<i class='fas fa-dollar-sign'></i> $${escapeHtml(reward.amount || 0)}`;
+                  if (reward.vehicle) return `<i class='fas fa-car'></i> ${escapeHtml(reward.model || reward.vehicle)}`;
                   return 'Unknown reward';
                 }).join('<br>')}
                 ${rewardsArray.length > 3 ? `<br>+${rewardsArray.length - 3} more...` : ''}
               </div>
               <div class="template-actions">
-                <button class="btn btn-xs btn-secondary use-template-btn" onclick="selectCategoryRewards('${category}', '${name}')">Use Rewards</button>
+                <button class="btn btn-xs btn-secondary use-template-btn" onclick="selectCategoryRewards('${escapeJsString(category)}', '${escapeJsString(name)}')">Use Rewards</button>
               </div>
             `;
             templateGrid.appendChild(templateCard);
@@ -6336,41 +6411,6 @@
         }
       }
     }
-  
-    function useSavedTemplate(templateName) {
-      fetchSavedTemplates().then(savedTemplates => {
-        if (savedTemplates && savedTemplates.success && savedTemplates.data) {
-          const template = savedTemplates.data.find(t => t.name === templateName);
-          if (template && Array.isArray(template.rewards)) {
-            wizardRewards = [...template.rewards];
-            updateWizardRewardsTable();
-            updateRewardsSummary();
-            toast('Template Applied', `${templateName} template applied successfully`, 'success');
-          } else {
-            toast('Error', 'Invalid template data', 'error');
-          }
-        } else {
-          toast('Error', 'Failed to load saved templates', 'error');
-        }
-      });
-    }
-  
-    function quickGenerateCode() {
-  
-      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-      let result = '';
-      for (let i = 0; i < 8; i++) {
-        result += chars.charAt(Math.floor(Math.random() * chars.length));
-      }
-      
-  
-      const wizardCustomCode = doc.getElementById('wizardCustomCode');
-      if (wizardCustomCode) {
-        wizardCustomCode.value = result;
-        toast('Code Generated', 'Random code generated successfully', 'success');
-      }
-    }
-  
   
     function hexToRgb(hex) {
       const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
@@ -7040,8 +7080,6 @@
     window.selectCategoryReward = selectCategoryReward;
     window.showTemplatesForCategory = showTemplatesForCategory;
     window.showSettingsSection = showSettingsSection;
-    window.useSavedTemplate = useSavedTemplate;
-    window.quickGenerateCode = quickGenerateCode;
     window.applyColorTheme = applyColorTheme;
     window.applyCustomColor = applyCustomColor;
     window.loadCustomColors = loadCustomColors;
