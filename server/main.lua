@@ -1,5 +1,48 @@
 local Bridge = exports['community_bridge']:Bridge()
 
+do
+    local missing = {}
+    if type(refreshDashboardData) ~= "function" then missing[#missing + 1] = "refreshDashboardData" end
+    if type(registerAdminClient) ~= "function" then missing[#missing + 1] = "registerAdminClient" end
+    if type(unregisterAdminClient) ~= "function" then missing[#missing + 1] = "unregisterAdminClient" end
+    if type(buildAllDashboardData) ~= "function" then missing[#missing + 1] = "buildAllDashboardData" end
+    if type(broadcastDashboardAfterRefresh) ~= "function" then missing[#missing + 1] = "broadcastDashboardAfterRefresh" end
+    if type(scheduleDashboardRefresh) ~= "function" then missing[#missing + 1] = "scheduleDashboardRefresh" end
+    if type(_dashboardData) ~= "table" then missing[#missing + 1] = "_dashboardData" end
+
+    if #missing > 0 then
+        print(("^1[midnight_redeem] CRITICAL: server/dashboard.lua did not load correctly. Missing: %s^7"):format(table.concat(missing, ", ")))
+        print("^1[midnight_redeem] Copy server/dashboard.lua to the live resource (no UTF-8 BOM) and ensure fxmanifest lists it before server/main.lua.^7")
+
+        _dashboardData = _dashboardData or {
+            stats = {}, weekly = {}, daily = {}, codes = {}, allCodes = {}, rewards = {}, lastRefresh = 0
+        }
+        _isRefreshing = _isRefreshing or false
+        _refreshInterval = _refreshInterval or 180
+        _refreshTimer = _refreshTimer
+
+        refreshDashboardData = refreshDashboardData or function()
+            print("^1[midnight_redeem] refreshDashboardData stub called (dashboard.lua missing)^7")
+        end
+        registerAdminClient = registerAdminClient or function() end
+        unregisterAdminClient = unregisterAdminClient or function() end
+        buildAllDashboardData = buildAllDashboardData or function()
+            return { stats = {}, weekly = {}, daily = {}, codes = {}, allCodes = {}, rewards = {} }
+        end
+        broadcastDashboardAfterRefresh = broadcastDashboardAfterRefresh or function() end
+        scheduleDashboardRefresh = scheduleDashboardRefresh or function() end
+        pushDashboardToAdmins = pushDashboardToAdmins or function() end
+        getDashboardStats = getDashboardStats or function() return {} end
+        getWeeklyStats = getWeeklyStats or function() return {} end
+        getDailyStats = getDailyStats or function() return {} end
+        getRewardsStats = getRewardsStats or function() return {} end
+        getAllCodesWithDetails = getAllCodesWithDetails or function() return {} end
+        getAllCodesForSearch = getAllCodesForSearch or function() return {} end
+    else
+        print("^2[midnight_redeem] Dashboard module ready^7")
+    end
+end
+
 if not json_encode and json and json.encode then
     json_encode = json.encode
 end
@@ -105,7 +148,7 @@ local function isPlayerDead(src)
     return ok and dead == true
 end
 
-local function blockIfDead(src)
+function blockIfDead(src)
     if isPlayerDead(src) then
         Bridge.Notify.SendNotify(
             src,
@@ -593,7 +636,7 @@ local function playerMatchesRestriction(source, restrictionType, restrictionValu
     return tostring(playerValue):lower() == normalizeIdentifierValue(restrictionType, restrictionValue):lower()
 end
 
-local function enforcePlayerRestrictionForRow(src, row)
+function enforcePlayerRestrictionForRow(src, row)
     local enabled = row.restricted_to_enabled == 1 or row.restricted_to_enabled == true
     if not enabled then
         return true, nil
@@ -2165,9 +2208,6 @@ end)
 RegisterNetEvent("midnight-redeem:registerAdminClient", function()
     if requireAdmin(source, "VIEW_DASHBOARD") then
         registerAdminClient(source)
-        if RuntimeConfig and RuntimeConfig.syncToClient then
-            RuntimeConfig.syncToClient(source)
-        end
     end
 end)
 
@@ -2373,6 +2413,8 @@ RegisterNetEvent("midnight-redeem:getRewardsStats", function()
     local result = _dashboardData.rewards or getRewardsStats()
     TriggerClientEvent("midnight-redeem:sendRewardsStats", src, result)
 end)
+
+TimeValidation = TimeValidation or {}
 
 function TimeValidation.isCodeTimeValid(timeRestrictions)
     if not timeRestrictions or not timeRestrictions.enabled then

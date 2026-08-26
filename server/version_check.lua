@@ -4,6 +4,7 @@ local RESOURCE = GetCurrentResourceName()
 local GITHUB_API = "https://api.github.com/repos/midnightchronicles/midnight_redeem/releases/latest"
 local RELEASES_URL = "https://github.com/midnightchronicles/midnight_redeem/releases"
 local CACHE_TTL = 3600
+local FAILURE_BACKOFF = 21600
 
 VersionCheck = VersionCheck or {}
 
@@ -18,10 +19,50 @@ local cache = {
     releaseNotes = nil,
     releaseUrl = nil,
     error = nil,
+    errorDetail = nil,
+    lastFailureAt = 0,
 }
 
 local function getCurrentVersion()
     return GetResourceMetadata(RESOURCE, "version", 0) or "0.0.0"
+end
+
+local function isVersionCheckEnabled()
+    return GetConvar("mredeem:version_check_enabled", "1") ~= "0"
+end
+
+local function buildGithubRequestHeaders()
+    local headers = {
+        ["User-Agent"] = ("midnight_redeem/%s"):format(getCurrentVersion()),
+        ["Accept"] = "application/vnd.github+json",
+        ["X-GitHub-Api-Version"] = "2022-11-28",
+    }
+
+    local token = GetConvar("mredeem:github_token", "")
+    if token ~= "" then
+        headers["Authorization"] = "Bearer " .. token
+    end
+
+    return headers
+end
+
+local function parseGithubError(status, body)
+    if not body or body == "" then
+        return "http_" .. tostring(status)
+    end
+
+    local ok, data = pcall(json.decode, body)
+    if ok and type(data) == "table" then
+        local message = tostring(data.message or ""):lower()
+        if message:find("rate limit", 1, true) then
+            return "rate_limited", data.message
+        end
+        if data.message and data.message ~= "" then
+            return "http_" .. tostring(status), data.message
+        end
+    end
+
+    return "http_" .. tostring(status)
 end
 
 local function normalizeVersionTag(tag)
@@ -73,7 +114,15 @@ end
 local function logCheckResult(info)
     local current = info.current or getCurrentVersion()
     if info.error then
-        print(("^1[midnight_redeem] Version check failed (%s). Installed: %s^7"):format(tostring(info.error), current))
+        local detail = info.errorDetail and (" — %s"):format(info.errorDetail) or ""
+        print(("^1[midnight_redeem] Version check failed (%s). Installed: %s%s^7"):format(
+            tostring(info.error),
+            current,
+            detail
+        ))
+        if info.error == "rate_limited" then
+            print("^3[midnight_redeem] GitHub API rate limit hit. Restarts during updates can trigger this. Set mredeem:github_token in server.cfg or wait ~1 hour.^7")
+        end
         return
     end
 
@@ -131,17 +180,30 @@ function VersionCheck.getInfo()
         releaseNotes = cache.releaseNotes,
         releaseUrl = cache.releaseUrl or RELEASES_URL,
         error = cache.error,
+        errorDetail = cache.errorDetail,
         checkedAt = cache.checkedAt,
     }
 end
 
 function VersionCheck.refresh(force, done)
+    if not isVersionCheckEnabled() then
+        cache.error = "disabled"
+        cache.errorDetail = nil
+        if done then done(VersionCheck.getInfo()) end
+        return
+    end
+
     if cache.checking then
         if done then done(VersionCheck.getInfo()) end
         return
     end
 
     if not force and cache.checkedAt > 0 and (os.time() - cache.checkedAt) < CACHE_TTL then
+        if done then done(VersionCheck.getInfo()) end
+        return
+    end
+
+    if not force and cache.lastFailureAt > 0 and cache.error and (os.time() - cache.lastFailureAt) < FAILURE_BACKOFF then
         if done then done(VersionCheck.getInfo()) end
         return
     end
@@ -154,7 +216,10 @@ function VersionCheck.refresh(force, done)
         cache.checkedAt = os.time()
 
         if status ~= 200 or not body or body == "" then
-            cache.error = "http_" .. tostring(status)
+            local errCode, errDetail = parseGithubError(status, body)
+            cache.error = errCode
+            cache.errorDetail = errDetail
+            cache.lastFailureAt = os.time()
             if done then done(VersionCheck.getInfo()) end
             return
         end
@@ -162,6 +227,8 @@ function VersionCheck.refresh(force, done)
         local ok, data = pcall(json.decode, body)
         if not ok or type(data) ~= "table" then
             cache.error = "parse_failed"
+            cache.errorDetail = nil
+            cache.lastFailureAt = os.time()
             if done then done(VersionCheck.getInfo()) end
             return
         end
@@ -173,9 +240,11 @@ function VersionCheck.refresh(force, done)
         cache.updateAvailable = isRemoteNewer(cache.current, cache.latestTag)
         cache.aheadOfRelease = isLocalAhead(cache.current, cache.latestTag)
         cache.error = nil
+        cache.errorDetail = nil
+        cache.lastFailureAt = 0
 
         if done then done(VersionCheck.getInfo()) end
-    end, "GET", "", { ["User-Agent"] = "midnight_redeem-version-check" })
+    end, "GET", "", buildGithubRequestHeaders())
 end
 
 lib.callback.register("midnight-redeem:getVersionInfo", function(_, forceRefresh)
@@ -197,7 +266,7 @@ AddEventHandler("onResourceStart", function(resource)
 
     CreateThread(function()
         Wait(1500)
-        VersionCheck.refresh(true, function(info)
+        VersionCheck.refresh(false, function(info)
             logCheckResult(info)
             notifyAdminsIfUpdate(info)
         end)

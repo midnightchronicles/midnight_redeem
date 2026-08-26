@@ -1,5 +1,5 @@
 # Midnight Redeem
-
+>V2.0.3
 > A modern, escrow-friendly FiveM redeem system with a live admin dashboard, automated daily rewards, permissions, logging, and optional AI-assisted code generation.
 
 ## Features

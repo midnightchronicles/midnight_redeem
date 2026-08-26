@@ -41,15 +41,6 @@ end)
 AddEventHandler('onClientResourceStart', function(res)
     if res ~= GetCurrentResourceName() then return end
     closeUI()
-    TriggerServerEvent("midnight-redeem:requestClientConfig")
-end)
-
-RegisterNetEvent("midnight-redeem:syncClientConfig", function(payload)
-    payload = payload or {}
-    Config.mincustomchar = tonumber(payload.mincustomchar) or Config.mincustomchar or 6
-    if payload.aiEnabled ~= nil then
-        Config.AIEnabled = payload.aiEnabled == true
-    end
 end)
 
 RegisterNetEvent('midnight_redeem:ui:open', function(payload)
@@ -131,28 +122,38 @@ RegisterNUICallback('close', function(_, cb)
 end)
 
 RegisterNUICallback('adminCreate', function(data, cb)
-    local itemsJson   = tostring(data.itemsJson or "[]")
-    local uses        = tonumber(data.uses) or 1
-    local expiry      = data.expiry
-    local customCode  = tostring(data.customCode or "")
-    local perUser     = tonumber(data.perUserLimit) or 1
-    local timeRestrictions = data.timeRestrictions
-    local playerRestriction = data.playerRestriction
-    
-    local minCustomChar = tonumber(Config.mincustomchar) or 6
-    if customCode and customCode ~= "" and #customCode < minCustomChar then
-        NotificationUser("Create Code", "Code must be at least " .. minCustomChar .. " characters long.", "error")
-        if cb then cb({ success = false, error = "Code too short" }) end
-        return
+    local function finish(result)
+        if cb then cb(result) end
     end
-    
-    local ok, result = pcall(function()
-        return lib.callback.await("midnight-redeem:adminCreateCode", false, itemsJson, uses, expiry, customCode, perUser, timeRestrictions, playerRestriction)
+
+    local ok, err = pcall(function()
+        local itemsJson   = tostring(data.itemsJson or "[]")
+        local uses        = tonumber(data.uses) or 1
+        local expiry      = data.expiry
+        local customCode  = tostring(data.customCode or "")
+        local perUser     = tonumber(data.perUserLimit) or 1
+        local timeRestrictions = data.timeRestrictions
+        local playerRestriction = data.playerRestriction
+        local minCustomChar = tonumber(Config.mincustomchar) or 6
+
+        if customCode ~= "" and #customCode < minCustomChar then
+            NotificationUser("Create Code", "Code must be at least " .. minCustomChar .. " characters long.", "error")
+            finish({ success = false, error = "Code too short" })
+            return
+        end
+
+        local callbackOk, result = pcall(function()
+            return lib.callback.await("midnight-redeem:adminCreateCode", false, itemsJson, uses, expiry, customCode, perUser, timeRestrictions, playerRestriction)
+        end)
+        if not callbackOk then
+            result = { success = false, error = "Create request failed" }
+        end
+        finish(result or { success = false, error = "Create request failed" })
     end)
+
     if not ok then
-        result = { success = false, error = "Create request failed" }
+        finish({ success = false, error = "Create request failed" })
     end
-    if cb then cb(result or { success = false, error = "Create request failed" }) end
 end)
 
 RegisterNUICallback('createShadowChatSession', function(_, cb)
@@ -265,8 +266,9 @@ end)
 
 RegisterNUICallback('queryRedeemUiState', function(data, cb)
     local code = tostring((data and data.code) or "")
+    local forceRefresh = data and data.forceRefresh == true
     local ok, result = pcall(function()
-        return lib.callback.await("midnight-redeem:queryRedeemUiState", false, code)
+        return lib.callback.await("midnight-redeem:queryRedeemUiState", false, code, forceRefresh)
     end)
     if not ok or not result then
         result = { ready = false }
@@ -603,7 +605,7 @@ RegisterNUICallback('getServerConfig', function(_, cb)
     end)
 
     local config = {
-        minCustomChar = tonumber(Config.mincustomchar) or 6,
+        minCustomChar = Config.mincustomchar or 6,
         aiEnabled = aiEnabled,
         version = versionInfo,
     }

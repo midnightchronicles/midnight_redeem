@@ -1,6 +1,8 @@
-﻿-- Dashboard data, stats, and refresh
+-- Dashboard data, stats, and refresh
 
-local json_decode = json.decode
+print("^2[midnight_redeem] Loading server/dashboard.lua^7")
+
+local json_decode = (json and json.decode) or function() return nil end
 local function safe_json_decode(str, fallback)
     local ok, t = pcall(json_decode, str or "[]")
     return (ok and t) or (fallback or {})
@@ -109,7 +111,7 @@ function slimCodeListRow(row, includeDetails)
     return entry
 end
 
-_refreshInterval = Config.DashboardRefreshInterval or 180
+_refreshInterval = (Config and Config.DashboardRefreshInterval) or 180
 _refreshTimer = nil
 _isRefreshing = false
 
@@ -689,3 +691,5 @@ function getWeekStart(timestamp)
     
     return os.time(weekStartDate)
 end
+
+print("^2[midnight_redeem] Dashboard module file finished loading^7")

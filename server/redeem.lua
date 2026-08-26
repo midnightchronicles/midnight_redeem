@@ -1,4 +1,4 @@
-﻿local Bridge = exports['community_bridge']:Bridge()
+local Bridge = exports['community_bridge']:Bridge()
 
 local json_decode = json.decode
 local fmt = string.format
@@ -15,6 +15,10 @@ local REDEEM_COOLDOWN_MS = 1500
 local REDEEM_MAX_FAILURES = 10
 local REDEEM_FAILURE_WINDOW_MS = 300000
 local REDEEM_LOCKOUT_MS = 900000
+local UI_STATE_CACHE_MS = 2500
+local UI_STATE_THROTTLE_MS = 50
+local _uiStateCache = {}
+local _uiStateThrottle = {}
 
 -- Globals: read by server/main.lua (validateRewardsPayload, etc.)
 MAX_REWARDS_PER_CODE = 50
@@ -131,6 +135,18 @@ local function sanitizeRedeemCode(code)
     if code == "" or #code > 60 then return nil end
     if #code < (Config.mincustomchar or 6) then return nil end
     return code
+end
+
+local function invalidateUiStateCache(src, code)
+    local sanitized = sanitizeRedeemCode(code)
+    if not sanitized then return end
+    local cacheKey = getRateLimitKey(src) .. ":" .. sanitized
+    _uiStateCache[cacheKey] = {
+        at = GetGameTimer(),
+        ready = false,
+        showMoneyChoice = false,
+    }
+    _uiStateThrottle[getRateLimitKey(src)] = nil
 end
 
 local function itemsHasMoney(items)
@@ -418,7 +434,7 @@ local function grantRewardsFromRow(src, items, moneyAccount, playerName, uniqueI
             if not success then
                 allRewardsSuccessful = false
             else
-                insert(receivedSummary, fmt("ðŸ“¦ %dx %s", reward.amount or 1, reward.item))
+                insert(receivedSummary, fmt("📦 %dx %s", reward.amount or 1, reward.item))
             end
         elseif reward.money then
             rewardData.money = (rewardData.money or 0) + (reward.amount or 0)
@@ -427,7 +443,7 @@ local function grantRewardsFromRow(src, items, moneyAccount, playerName, uniqueI
             if not success then
                 allRewardsSuccessful = false
             else
-                insert(receivedSummary, fmt("ðŸ’° $%s (%s)", reward.amount or 0, account))
+                insert(receivedSummary, fmt("💰 $%s (%s)", reward.amount or 0, account))
             end
         elseif reward.vehicle then
             local model = type(reward.vehicle) == "string" and reward.vehicle or reward.model
@@ -437,9 +453,9 @@ local function grantRewardsFromRow(src, items, moneyAccount, playerName, uniqueI
             local plate = addVehicleToGarage(model, playerName, uniqueId)
             if not plate then
                 allRewardsSuccessful = false
-                insert(receivedSummary, fmt("âŒ Failed to add vehicle: %s", model or "Unknown"))
+                insert(receivedSummary, fmt("❌ Failed to add vehicle: %s", model or "Unknown"))
             else
-                insert(receivedSummary, fmt("ðŸš— %s (Plate: %s)", model or "Unknown", plate))
+                insert(receivedSummary, fmt("🚗 %s (Plate: %s)", model or "Unknown", plate))
             end
         end
     end
@@ -538,9 +554,6 @@ end
 local function loadRedeemCandidate(src, code, mode)
     local allowed, rateLimited, locked = consumeRedeemRateLimit(src)
     if not allowed then
-        if mode == "ui_state" then
-            return { ok = false, rateLimited = rateLimited or locked }
-        end
         local err = locked and redeemErrorLocked() or redeemErrorRateLimit()
         return { ok = false, error = err, rateLimited = rateLimited or locked }
     end
@@ -548,9 +561,6 @@ local function loadRedeemCandidate(src, code, mode)
     local sanitized = sanitizeRedeemCode(code)
     if not sanitized then
         recordRedeemFailure(src)
-        if mode == "ui_state" then
-            return { ok = false }
-        end
         if mode == "validate" then
             return { ok = false, error = redeemErrorGeneric() }
         end
@@ -562,10 +572,6 @@ local function loadRedeemCandidate(src, code, mode)
     local eligible, denyReason, parsed = evaluateRedemptionEligibility(src, row, uniqueId)
     if not eligible then
         recordRedeemFailure(src)
-        if mode == "ui_state" then
-            logRedeemAttempt(src, sanitized, denyReason or "ui_ineligible")
-            return { ok = false }
-        end
         if mode == "validate" then
             return { ok = false, error = redeemErrorGeneric() }
         end
@@ -579,6 +585,48 @@ local function loadRedeemCandidate(src, code, mode)
         parsed = parsed,
         uniqueId = uniqueId,
     }
+end
+
+local function queryRedeemUiStateInternal(src, code, forceRefresh)
+    local sanitized = sanitizeRedeemCode(code)
+    if not sanitized then
+        return { ready = false }
+    end
+
+    local cacheKey = getRateLimitKey(src) .. ":" .. sanitized
+    local now = GetGameTimer()
+    if not forceRefresh then
+        local cached = _uiStateCache[cacheKey]
+        if cached and (now - cached.at) < UI_STATE_CACHE_MS then
+            return { ready = cached.ready, showMoneyChoice = cached.showMoneyChoice }
+        end
+
+        local throttleKey = getRateLimitKey(src)
+        if _uiStateThrottle[throttleKey] and (now - _uiStateThrottle[throttleKey]) < UI_STATE_THROTTLE_MS then
+            if cached then
+                return { ready = cached.ready, showMoneyChoice = cached.showMoneyChoice }
+            end
+        end
+    end
+    _uiStateThrottle[getRateLimitKey(src)] = now
+
+    local uniqueId = Bridge.Framework.GetPlayerIdentifier(src)
+    local row = (MySQL.query.await(REDEMPTION_CODE_SELECT, { sanitized }) or {})[1]
+    local eligible, _denyReason, parsed = evaluateRedemptionEligibility(src, row, uniqueId)
+
+    local result
+    if not eligible then
+        result = { ready = false }
+    else
+        result = { ready = true, showMoneyChoice = itemsHasMoney(parsed.items) }
+    end
+
+    _uiStateCache[cacheKey] = {
+        at = now,
+        ready = result.ready == true,
+        showMoneyChoice = result.showMoneyChoice == true,
+    }
+    return result
 end
 
 local function processRedemption(src, code, clientAccount, opts)
@@ -621,16 +669,19 @@ local function processRedemption(src, code, clientAccount, opts)
 
     local cycleCtx = parsed.cycleCtx
     if not tryAtomicReserveRedemption(code, uniqueId, cycleCtx) then
+        invalidateUiStateCache(src, code)
         return failRedeem(src, code, "atomic_reserve_failed", { returnResult = returnResult })
     end
 
     local allOk, receivedSummary, rewardData = grantRewardsFromRow(src, items, moneyAccount, playerName, uniqueId)
     if not allOk then
         rollbackAtomicReserve(code, uniqueId, cycleCtx)
+        invalidateUiStateCache(src, code)
         return failRedeem(src, code, "grant_failed", { returnResult = returnResult })
     end
 
     recordRedeemSuccess(src)
+    invalidateUiStateCache(src, code)
     scheduleDashboardRefresh()
 
     local notifyMsg = concat(receivedSummary, "\n")
@@ -661,15 +712,8 @@ lib.callback.register("midnight-redeem:redeemCodeWithResult", function(src, code
     return processRedemption(src, code, option, { returnResult = true, notifyOnSuccess = true })
 end)
 
-lib.callback.register("midnight-redeem:queryRedeemUiState", function(src, code)
-    local candidate = loadRedeemCandidate(src, code, "ui_state")
-    if not candidate.ok then
-        if candidate.rateLimited then
-            return { ready = false, rateLimited = true }
-        end
-        return { ready = false }
-    end
-    return { ready = true, showMoneyChoice = itemsHasMoney(candidate.parsed.items) }
+lib.callback.register("midnight-redeem:queryRedeemUiState", function(src, code, forceRefresh)
+    return queryRedeemUiStateInternal(src, code, forceRefresh == true)
 end)
 
 lib.callback.register("midnight-redeem:validateCode", function(src, code, option)

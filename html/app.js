@@ -6,6 +6,8 @@
     let currentLocale = 'en';
     let localeData = {};
     let fallbackLocale = 'en';
+    // Set true when AI Generation is ready to show in the admin sidebar again.
+    const AI_GENERATION_TAB_ENABLED = false;
     let aiEnabled = true;
     let isOwnerUser = false;
     let activeRuntimeConfigTab = 'general';
@@ -568,7 +570,7 @@
     function showRoute(name) {
       const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       if (isRouteTransitioning) return;
-      if (name === 'ai-generation' && !aiEnabled) {
+      if (name === 'ai-generation' && (!AI_GENERATION_TAB_ENABLED || !aiEnabled)) {
         name = 'admin-dashboard';
       }
       if (name === currentRoute && (nowTs - lastRouteSwitchAt) < ROUTE_DEBOUNCE_MS) return;
@@ -653,7 +655,7 @@
   
     async function nuiRet(action, data={}) {
       return new Promise((resolve, reject) => {
-        const isSlowAction = /shadow|Shadow|AIChat|createShadow|RuntimeConfig|getRuntimeConfig|saveRuntimeConfig/i.test(action);
+        const isSlowAction = /shadow|Shadow|AIChat|createShadow|RuntimeConfig|getRuntimeConfig|saveRuntimeConfig|adminCreate|bulkGenerate/i.test(action);
         const timeoutDuration = action.includes('Permission') ? 10000 : (isSlowAction ? 35000 : 3000);
         const timeout = setTimeout(() => {
           reject(new Error('Request timeout'));
@@ -4263,6 +4265,9 @@
     let currentRedeemCode = '';
     let selectedAccount = 'cash';
     let _redeemUiDebounceTimer = null;
+    let _redeemUiStateCache = null;
+    let _redeemUiQuerySeq = 0;
+    let _redeemInProgress = false;
     
     function initRedeemUI() {
       const redeemInput = doc.getElementById('redeemInput');
@@ -4279,8 +4284,18 @@
         if (currentRedeemCode.length > 0) {
           scheduleRedeemUiStateQuery(currentRedeemCode);
         } else {
-          hideMoneyOptions();
+          clearRedeemUiState();
         }
+      });
+
+      redeemInput?.addEventListener('paste', () => {
+        setTimeout(() => {
+          currentRedeemCode = redeemInput.value.trim();
+          updateRedeemButton();
+          if (currentRedeemCode.length > 0) {
+            scheduleRedeemUiStateQuery(currentRedeemCode, true);
+          }
+        }, 0);
       });
       
   
@@ -4314,9 +4329,31 @@
       }
     }
     
-    function scheduleRedeemUiStateQuery(code) {
+    function clearRedeemUiState() {
+      _redeemUiStateCache = null;
       if (_redeemUiDebounceTimer) {
         clearTimeout(_redeemUiDebounceTimer);
+        _redeemUiDebounceTimer = null;
+      }
+      _redeemUiQuerySeq++;
+      hideMoneyOptions();
+    }
+
+    function applyRedeemUiState(result) {
+      if (result && result.ready === true && result.showMoneyChoice === true) {
+        showMoneyOptions();
+      } else {
+        hideMoneyOptions();
+      }
+    }
+
+    function scheduleRedeemUiStateQuery(code, immediate, forceRefresh) {
+      if (_redeemInProgress) {
+        return;
+      }
+      if (_redeemUiDebounceTimer) {
+        clearTimeout(_redeemUiDebounceTimer);
+        _redeemUiDebounceTimer = null;
       }
 
       const isValidCodeFormat = code.length >= 6 && (
@@ -4325,33 +4362,45 @@
       );
 
       if (!isValidCodeFormat) {
-        hideMoneyOptions();
+        clearRedeemUiState();
+        return;
+      }
+
+      if (!forceRefresh && _redeemUiStateCache && _redeemUiStateCache.code === code) {
+        applyRedeemUiState(_redeemUiStateCache);
+        if (!immediate) {
+          return;
+        }
+      }
+
+      if (immediate || forceRefresh) {
+        queryRedeemUiState(code, forceRefresh);
         return;
       }
 
       _redeemUiDebounceTimer = setTimeout(() => {
         _redeemUiDebounceTimer = null;
         queryRedeemUiState(code);
-      }, 500);
+      }, 75);
     }
 
-    function queryRedeemUiState(code) {
+    function queryRedeemUiState(code, forceRefresh) {
+      const seq = ++_redeemUiQuerySeq;
       fetch(`https://${PRN}/queryRedeemUiState`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ code: code })
+        body: JSON.stringify({ code: code, forceRefresh: !!forceRefresh })
       })
       .then(response => response.json())
       .then(result => {
-        if (result && result.ready === true && result.showMoneyChoice === true) {
-          showMoneyOptions();
-        } else {
-          hideMoneyOptions();
-        }
+        if (seq !== _redeemUiQuerySeq) return;
+        _redeemUiStateCache = { code, ...result };
+        applyRedeemUiState(result);
       })
       .catch(error => {
+        if (seq !== _redeemUiQuerySeq) return;
         console.error('[midnight_redeem] queryRedeemUiState error:', error);
         hideMoneyOptions();
       });
@@ -4476,6 +4525,10 @@
       const btnText = redeemBtn.querySelector('.btn-text');
       const btnIcon = redeemBtn.querySelector('.btn-icon');
       const app = doc.getElementById('app');
+      const redeemCode = currentRedeemCode;
+
+      clearRedeemUiState();
+      _redeemInProgress = true;
       
       redeemBtn.disabled = true;
       if (btnText) btnText.textContent = 'Redeeming...';
@@ -4490,7 +4543,7 @@
       }
       
       const redeemData = {
-        code: currentRedeemCode,
+        code: redeemCode,
         account: selectedAccount
       };
       
@@ -4509,6 +4562,7 @@
         })
         .then(response => response.json())
         .then(result => {
+          _redeemInProgress = false;
           if (app) {
             app.classList.remove('app-shaking');
           }
@@ -4521,7 +4575,7 @@
               redeemInput.value = '';
               currentRedeemCode = '';
             }
-            hideMoneyOptions();
+            clearRedeemUiState();
             updateRedeemButton();
 
             setTimeout(() => {
@@ -4537,9 +4591,13 @@
             btnIcon.innerHTML = '→';
             const errorMessage = result.error || 'Invalid code or code has expired.';
             toast('Redemption Failed', errorMessage, 'error');
+            if (redeemCode) {
+              queryRedeemUiState(redeemCode, true);
+            }
           }
         })
         .catch(error => {
+          _redeemInProgress = false;
           console.error('Redemption error:', error);
           
           if (app) {
@@ -4564,8 +4622,9 @@
       const transcriptViewerModal = doc.getElementById('transcriptViewerModal');
       const deleteTranscriptModal = doc.getElementById('deleteTranscriptModal');
       const ownerCanManage = isOwnerUser;
+      const showAiTab = AI_GENERATION_TAB_ENABLED && aiEnabled;
       
-      if (!aiEnabled) {
+      if (!showAiTab) {
         if (aiNavItem) {
           aiNavItem.classList.add('hidden');
         }
@@ -4577,12 +4636,13 @@
           showRoute('admin-dashboard');
         }
         if (aiChatSettingsBtn) {
-          aiChatSettingsBtn.classList.toggle('hidden', !ownerCanManage);
+          // Keep settings entry available only while the feature flag is on.
+          aiChatSettingsBtn.classList.toggle('hidden', !AI_GENERATION_TAB_ENABLED || !ownerCanManage);
         }
-        if (aiChatSettingsSection && !ownerCanManage && !aiChatSettingsSection.classList.contains('hidden')) {
+        if (aiChatSettingsSection && (!AI_GENERATION_TAB_ENABLED || !ownerCanManage) && !aiChatSettingsSection.classList.contains('hidden')) {
           showSettingsSection('displaySettingsSection');
         }
-        if (aiChatSettingsSection && !ownerCanManage) {
+        if (aiChatSettingsSection && (!AI_GENERATION_TAB_ENABLED || !ownerCanManage)) {
           aiChatSettingsSection.classList.add('hidden');
         }
         if (transcriptsBtn) {
