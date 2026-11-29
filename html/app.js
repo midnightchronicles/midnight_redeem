@@ -555,7 +555,6 @@
       'ai-generation': doc.getElementById('route-ai-generation'),
       'admin-codes': doc.getElementById('route-admin-codes'),
       'admin-settings': doc.getElementById('route-admin-settings'),
-      'test-tab': doc.getElementById('route-test-tab'),
       'code-view': doc.getElementById('route-code-view'),
       'code-edit': doc.getElementById('route-code-edit'),
       'player': doc.getElementById('route-player'),
@@ -606,7 +605,6 @@
         else if (name === 'ai-generation') crumbKey = 'UI_BREADCRUMBS_AI_GENERATION';
         else if (name === 'admin-codes') crumbKey = 'UI_BREADCRUMBS_CODES';
         else if (name === 'admin-settings') crumbKey = 'UI_BREADCRUMBS_SETTINGS';
-        else if (name === 'test-tab') crumbKey = 'UI_BREADCRUMBS_DASHBOARD';
         else if (name === 'code-view') crumbKey = 'UI_BREADCRUMBS_CODES';
         else if (name === 'code-edit') crumbKey = 'UI_BREADCRUMBS_CODES';
         breadcrumbs.setAttribute('data-locale', crumbKey);
@@ -639,8 +637,6 @@
             refreshOwnerSettingsIfVisible();
             loadUserList();
           });
-          break;
-        case 'test-tab':
           break;
         case 'player':
           loadPlayer();
